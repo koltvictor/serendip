@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { closeFlag, flagUnit } from "@/app/(app)/flags/actions";
+import { SignalList, type Signal, type SignalGrade } from "@/components/signals";
 import { Empty, Facts, Notice, PageHeader, Section, TablePanel } from "@/components/ui";
 import { one, query } from "@/lib/db";
 import { CONFIDENCE, FLAG_LABELS, SALE_REASONS, UNIT_REASONS, int, titleCase, unitName, usd, usdShort } from "@/lib/flags";
@@ -17,6 +18,8 @@ type Unit = {
   building_id: string;
   address: string | null;
   neighborhood: string;
+  owner_kind: string | null;
+  year_built: number | null;
 };
 type Estimate = {
   method: string;
@@ -52,12 +55,13 @@ export default async function UnitPage({
   const { flagged, error } = await searchParams;
   if (!/^\d{10}$/.test(bbl)) notFound();
   const u = await one<Unit>(
-    `select u.bbl, u.unit_label, u.floor, u.line, u.sqft::float as sqft, b.id::text as building_id, b.address, b.neighborhood
+    `select u.bbl, u.unit_label, u.floor, u.line, u.sqft::float as sqft, b.id::text as building_id, b.address, b.neighborhood,
+            u.owner_kind, b.year_built
      from units u join buildings b on b.id = u.building_id where u.bbl = $1`,
     [bbl],
   );
   if (!u) notFound();
-  const [estimate, own, flags, coverage] = await Promise.all([
+  const [estimate, own, flags, coverage, signals] = await Promise.all([
     one<Estimate>(
       `select method, predicted_price, predicted_psf, low_price, high_price, confidence, n_comps, median_comp_age_days, comps, as_of
        from predictions where kind = 'live' and subject_kind = 'unit' and subject_id = $1`,
@@ -77,11 +81,16 @@ export default async function UnitPage({
        where f.asset_kind = 'unit' and f.asset_id = $1 and f.closed_at is null order by f.created_at desc`,
       [bbl],
     ),
-    one<{ coverage: number | null; comps_miss: number | null; rough_miss: number | null }>(
+    one<{ coverage: number | null; comps_miss: number | null; rough_miss: number | null; grades: Record<string, SignalGrade> | null }>(
       `select (summary->'range'->>'coverage')::float as coverage,
               (summary->'resale'->>'median_error')::float as comps_miss,
-              (summary->'rough'->>'median_error')::float as rough_miss
+              (summary->'rough'->>'median_error')::float as rough_miss,
+              summary->'signals' as grades
        from accuracy_runs order by id desc limit 1`,
+    ),
+    query<Signal>(
+      "select kind, since, detail from signals where subject_kind = 'unit' and subject_id = $1 order by kind",
+      [bbl],
     ),
   ]);
   const compIds = (estimate?.comps ?? []).map((c) => c.sale_id).filter((id): id is number => id != null);
@@ -138,6 +147,20 @@ export default async function UnitPage({
           </div>
         )}
       </section>
+
+      {signals.rows.length > 0 && (
+        <Section
+          title="What the records show"
+          note="From the city's deed, lien and mortgage records. No owner names are kept; look one up by hand only when a unit is worth it."
+        >
+          <SignalList
+            signals={signals.rows}
+            grades={coverage?.grades ?? null}
+            ownerKind={u.owner_kind}
+            yearBuilt={u.year_built}
+          />
+        </Section>
+      )}
 
       {estimate && (
         <Section

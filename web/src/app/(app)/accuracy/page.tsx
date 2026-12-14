@@ -3,7 +3,7 @@ import Link from "next/link";
 import { closeFlag } from "@/app/(app)/flags/actions";
 import { Empty, Facts, PageHeader, Section, TablePanel } from "@/components/ui";
 import { one, query } from "@/lib/db";
-import { SALE_REASONS, UNIT_REASONS, leans, pct, titleCase, usdShort } from "@/lib/flags";
+import { SALE_REASONS, SIGNALS, UNIT_REASONS, leans, pct, titleCase, usdShort } from "@/lib/flags";
 import { formatDate, formatWhen } from "@/lib/format";
 import { firstName } from "@/lib/people";
 
@@ -14,6 +14,7 @@ type Summary = {
   coverage: { resale: number | null; developer: number | null };
   coverage_with_rough?: { resale: number | null; developer: number | null };
   rough?: Metric;
+  signals?: Record<string, { n: number; median_gap: number; sold_10_below: number }>;
   rough_by_neighborhood?: Record<string, Metric>;
   by_neighborhood: Record<string, Metric>;
   by_era: Record<string, Metric>;
@@ -173,6 +174,51 @@ export default async function AccuracyPage() {
               },
             ]}
           />
+        </Section>
+      )}
+
+      {s.signals && s.signals.all_resales && (
+        <Section
+          title="Signals, tested on past sales"
+          note="Each signal as it stood four months before a resale closed, against how that resale compared with its estimate. A signal stays only if units carrying it sold below their estimates more often than units in general."
+        >
+          <TablePanel minWidth={560} phoneMinWidth={360}>
+            <table className="data table-fixed">
+              <colgroup>
+                <col />
+                <col className="w-[120px]" />
+                <col className="w-[150px]" />
+                <col className="w-[150px]" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>&nbsp;</th>
+                  <th className="r">Sales</th>
+                  <th className="r">Sold below estimate by</th>
+                  <th className="r">Sold 10%+ below</th>
+                </tr>
+              </thead>
+              <tbody>
+                {["all_resales", "common_charge_lien", "long_held"]
+                  .filter((k) => s.signals?.[k])
+                  .map((k) => {
+                    const g = s.signals![k];
+                    return (
+                      <tr key={k}>
+                        <td className="font-medium">{k === "all_resales" ? "All resales" : SIGNALS[k]?.label ?? k}</td>
+                        <td className="r">{g.n.toLocaleString("en-US")}</td>
+                        <td className="r">{g.median_gap >= 0 ? pct(g.median_gap) : `${pct(-g.median_gap)} above`}</td>
+                        <td className="r">{pct(g.sold_10_below, 0)}</td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+          </TablePanel>
+          <p className="mt-2 text-[12.5px] text-slate">
+            Long-held is tested without the owner check (the city&apos;s records show today&apos;s owner, not the seller).
+            Developer-held units can&apos;t be tested this way: their sales are developer sales by definition.
+          </p>
         </Section>
       )}
 

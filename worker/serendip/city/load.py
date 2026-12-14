@@ -15,13 +15,17 @@ import collections
 import logging
 from datetime import date, timedelta
 
+from psycopg.types.json import Jsonb
+
 from ..db import connect
 from . import socrata
+from .signals import EVENTS_FROM, History, unit_signals
 from .parse import (
     CORRECTION_TYPES,
     DEED_TYPES,
     EXCLUDING,
     NEIGHBORHOODS,
+    NON_RESIDENTIAL_LABEL,
     NOMINAL_MAX,
     OUTLIER_HIGH,
     OUTLIER_LOW,
@@ -29,6 +33,7 @@ from .parse import (
     floor_and_line,
     label_from_address,
     clean_addresses,
+    owner_kind,
     party_flags,
     scope_where,
     street_address,
@@ -104,7 +109,7 @@ def fetch_units(blocks: dict[int, str]) -> dict[str, dict]:
         for r in socrata.rows(
             socrata.PROPERTY_VALUES,
             f"boro='1' AND block in({chunk}) AND period='3' AND bldg_class in({cls})",
-            "parid,block,lot,year,curmkttot,gross_sqft,condo_number,bldg_class,yrbuilt,bld_story,housenum_lo,street_name",
+            "parid,block,lot,year,curmkttot,gross_sqft,condo_number,bldg_class,yrbuilt,bld_story,housenum_lo,street_name,owner",
         ):
             bbl = unit_bbl(r["block"], r["lot"])
             if bbl not in latest or int(r["year"]) > latest[bbl]["fy"]:
@@ -114,6 +119,7 @@ def fetch_units(blocks: dict[int, str]) -> dict[str, dict]:
                     "condo_number": (r.get("condo_number") or "").strip() or None, "unit_class": r["bldg_class"],
                     "year_built": int(_num(r.get("yrbuilt"))) or None, "stories": _num(r.get("bld_story")) or None,
                     "address": " ".join(x for x in ((r.get("housenum_lo") or "").strip(), (r.get("street_name") or "").strip()) if x) or None,
+                    "owner_kind": owner_kind(r.get("owner")),  # the name itself is not kept
                 }
     log.info("DOF unit values: %d units", len(latest))
     return latest
@@ -140,7 +146,7 @@ def fetch_billing_lots(blocks: dict[int, str]) -> dict[str, dict]:
 
 
 def fetch_deeds(blocks: dict[int, str], unit_lots: set[tuple[int, int]]):
-    """Returns (deeds by unit lot, lot count per document, unit label per lot)."""
+    """Returns (deeds by unit lot, lot count per document, unit label per lot, documents by unit lot)."""
     docs_by_lot: dict[tuple[int, int], list[str]] = collections.defaultdict(list)
     lots_by_doc: dict[str, set] = collections.defaultdict(set)
     label_by_lot: dict[tuple[int, int], collections.Counter] = collections.defaultdict(collections.Counter)
@@ -160,7 +166,7 @@ def fetch_deeds(blocks: dict[int, str], unit_lots: set[tuple[int, int]]):
     masters: dict[str, dict] = {}
     for r in socrata.rows(
         socrata.ACRIS_MASTER,
-        f"recorded_borough='1' AND doc_type in({socrata.in_list(DEED_TYPES)}) AND document_date >= '2015-01-01'",
+        f"recorded_borough='1' AND doc_type in({socrata.in_list(DEED_TYPES)}) AND document_date >= '{EVENTS_FROM.isoformat()}'",
         "document_id,doc_type,document_date,document_amt,recorded_datetime,percent_trans",
     ):
         if r["document_id"] in wanted:
@@ -174,7 +180,38 @@ def fetch_deeds(blocks: dict[int, str], unit_lots: set[tuple[int, int]]):
         for lot, docs in docs_by_lot.items()
     }
     log.info("ACRIS: %d documents on unit lots, %d deeds", len(wanted), len(masters))
-    return deeds_by_lot, {d: len(v) for d, v in lots_by_doc.items()}, label_by_lot
+    return deeds_by_lot, {d: len(v) for d, v in lots_by_doc.items()}, label_by_lot, docs_by_lot
+
+
+EVENT_TYPES = {"LOCC": "lien", "TOLCC": "lien_renewal", "REL": "release", "MTGE": "mortgage", "AGMT": "mortgage"}
+
+
+def fetch_events(docs_by_lot: dict, deeds_by_lot: dict) -> list[tuple]:
+    """Each unit's recorded history as (bbl, kind, date, document id): market deeds since 2003,
+    common-charge liens and releases from the last seven years, mortgages from the last twelve."""
+    wanted = {d for docs in docs_by_lot.values() for d in docs}
+    today = date.today()
+    found: dict[str, tuple[str, date]] = {}
+    for types, years in ((("LOCC", "TOLCC", "REL"), 7), (("MTGE", "AGMT"), 12)):
+        since = today.replace(year=today.year - years).isoformat()
+        for r in socrata.rows(
+            socrata.ACRIS_MASTER,
+            f"recorded_borough='1' AND doc_type in({socrata.in_list(types)}) AND recorded_datetime >= '{since}'",
+            "document_id,doc_type,recorded_datetime",
+        ):
+            if r["document_id"] in wanted:
+                found[r["document_id"]] = (EVENT_TYPES[r["doc_type"]], _d(r["recorded_datetime"]))
+    events = []
+    for (block, lot), docs in docs_by_lot.items():
+        bbl = unit_bbl(block, lot)
+        events += [(bbl, kind, when, d) for d in docs if d in found for kind, when in [found[d]] if when]
+    for (block, lot), deeds in deeds_by_lot.items():
+        bbl = unit_bbl(block, lot)
+        events += [(bbl, "deed", m["document_date"] or m["recorded_date"], d) for d, m, _part in deeds
+                   if (m["amount"] or 0) > NOMINAL_MAX and (m["document_date"] or m["recorded_date"])]
+    log.info("ACRIS history: %d events (%d liens and releases, %d mortgages)", len(events),
+             sum(e[1] in ("lien", "lien_renewal", "release") for e in events), sum(e[1] == "mortgage" for e in events))
+    return events
 
 
 def match_deed(sale: dict, deeds: list) -> tuple | None:
@@ -225,7 +262,8 @@ def run(database_url: str) -> dict:
     units = fetch_units(blocks)
     billing_lots = fetch_billing_lots(blocks)
     unit_lots = {(u["block"], u["lot"]) for u in units.values()}
-    deeds_by_lot, lots_per_doc, legal_labels = fetch_deeds(blocks, unit_lots)
+    deeds_by_lot, lots_per_doc, legal_labels, docs_by_lot = fetch_deeds(blocks, unit_lots)
+    events = fetch_events(docs_by_lot, deeds_by_lot)
 
     matched: dict[int, tuple] = {}
     for i, s in enumerate(sales):
@@ -293,33 +331,37 @@ def run(database_url: str) -> dict:
                 continue
             legal = legal_labels.get((u["block"], u["lot"]))
             label = label_by_bbl.get(u["bbl"]) or (legal.most_common(1)[0][0] if legal else None)
+            if label and NON_RESIDENTIAL_LABEL.match(label.strip()):
+                continue
             floor, line = floor_and_line(label)
             unit_rows.append(
                 (u["bbl"], building_ids[u["condo_number"]], u["block"], u["lot"], label, floor, line, u["sqft"],
-                 u["unit_class"], u["market_value"], u["fy"], outside_by_bbl.get(u["bbl"])))
+                 u["unit_class"], u["market_value"], u["fy"], outside_by_bbl.get(u["bbl"]), u["owner_kind"]))
         conn.cursor().executemany(
                 """
                 insert into units (bbl, building_id, block, lot, unit_label, floor, line, sqft, unit_class,
-                                   market_value, market_value_fy, owner_outside_nyc, updated_at)
-                values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+                                   market_value, market_value_fy, owner_outside_nyc, owner_kind, updated_at)
+                values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
                 on conflict (bbl) do update set
                   building_id = excluded.building_id, unit_label = excluded.unit_label, floor = excluded.floor,
                   line = excluded.line, sqft = case when units.sqft_source = 'dof' then excluded.sqft else units.sqft end,
                   unit_class = excluded.unit_class, market_value = excluded.market_value,
                   market_value_fy = excluded.market_value_fy, owner_outside_nyc = excluded.owner_outside_nyc,
-                  updated_at = now()
+                  owner_kind = excluded.owner_kind, updated_at = now()
                 """,
                 unit_rows,
         )
         n_units = len(unit_rows)
         conn.commit()
+        removed = remove_out_of_scope(conn, {r[0] for r in unit_rows})
 
         # Sales
         counts = collections.Counter()
         sale_rows = []
+        kept = {r[0] for r in unit_rows}
         for i, s in enumerate(sales):
             u = units.get(s["bbl"])
-            if not u or u["condo_number"] not in building_ids:
+            if not u or u["condo_number"] not in building_ids or s["bbl"] not in kept:
                 counts["skipped_no_unit"] += 1
                 continue
             flags: list[str] = []
@@ -385,4 +427,74 @@ def run(database_url: str) -> dict:
         )
         conn.commit()
 
-    return {"buildings": len(building_ids), "units": n_units, "deeds_matched": len(matched), **counts}
+        # History and signals
+        known = {u_row[0] for u_row in unit_rows}
+        conn.execute("delete from unit_events")
+        conn.cursor().executemany(
+            "insert into unit_events (bbl, kind, happened_on, document_id) values (%s, %s, %s, %s) on conflict do nothing",
+            [e for e in events if e[0] in known],
+        )
+        n_signals = write_signals(conn)
+        conn.commit()
+
+    return {"buildings": len(building_ids), "units": n_units, "deeds_matched": len(matched), **counts,
+            "events": len(events), "units_removed": removed, **n_signals}
+
+
+def remove_out_of_scope(conn, keep: set[str]) -> int:
+    """Units from earlier loads that no longer qualify (a class or label now left out) go, with their
+    sales, history, signals and estimates. Flags about them stay: nothing anyone wrote is deleted."""
+    stale = [r["bbl"] for r in conn.execute("select bbl from units") if r["bbl"] not in keep]
+    if not stale:
+        return 0
+    conn.execute("delete from predictions where subject_kind = 'unit' and subject_id = any(%s)", (stale,))
+    conn.execute("delete from predictions where sale_id in (select id from sales where bbl = any(%s))", (stale,))
+    conn.execute("delete from signals where subject_kind = 'unit' and subject_id = any(%s)", (stale,))
+    conn.execute("delete from unit_events where bbl = any(%s)", (stale,))
+    conn.execute("delete from sales where bbl = any(%s)", (stale,))
+    conn.execute("delete from units where bbl = any(%s)", (stale,))
+    conn.commit()
+    log.info("Removed %d units no longer in scope", len(stale))
+    return len(stale)
+
+
+def load_histories(conn) -> dict[str, History]:
+    histories: dict[str, History] = collections.defaultdict(History)
+    for r in conn.execute("select bbl, kind, happened_on from unit_events"):
+        h = histories[r["bbl"]]
+        if r["kind"] == "deed":
+            h.deeds.append(r["happened_on"])
+        elif r["kind"] == "mortgage":
+            h.mortgages.append(r["happened_on"])
+        else:
+            h.liens.append((r["happened_on"], r["kind"]))
+    return histories
+
+
+def write_signals(conn) -> dict[str, int]:
+    """Today's signals for every unit, replacing last week's. Open liens also count per building."""
+    histories = load_histories(conn)
+    today = date.today()
+    units = conn.execute(
+        "select u.bbl, u.building_id, u.owner_kind, b.year_built from units u join buildings b on b.id = u.building_id"
+    ).fetchall()
+    found = {u["bbl"]: unit_signals(histories.get(u["bbl"], History()), today, u["year_built"], u["owner_kind"])
+             for u in units}
+    liens_by_building = collections.Counter(
+        u["building_id"] for u in units if "common_charge_lien" in found[u["bbl"]]
+    )
+    rows = []
+    for u in units:
+        for kind, detail in found[u["bbl"]].items():
+            if kind == "common_charge_lien":
+                detail = {**detail, "building_open_liens": liens_by_building[u["building_id"]]}
+            since = detail.pop("since", None)
+            rows.append(("unit", u["bbl"], kind, since, Jsonb({k: (v.isoformat() if isinstance(v, date) else v)
+                                                               for k, v in detail.items()})))
+    conn.execute("delete from signals where subject_kind = 'unit'")
+    conn.cursor().executemany(
+        "insert into signals (subject_kind, subject_id, kind, since, detail) values (%s, %s, %s, %s, %s)", rows
+    )
+    counts = collections.Counter(r[2] for r in rows)
+    log.info("Signals: %s", dict(counts))
+    return {f"signal_{k}": v for k, v in counts.items()}

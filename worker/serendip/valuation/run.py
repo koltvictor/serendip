@@ -14,6 +14,8 @@ from datetime import date, timedelta
 
 from psycopg.types.json import Jsonb
 
+from ..city.load import load_histories
+from ..city.signals import History, unit_signals
 from ..db import connect
 from .engine import MODEL_VERSION, Params, Sale, Target, Valuer
 
@@ -95,6 +97,24 @@ def range_widths(resale: list[dict]) -> dict[str, float]:
     return widths
 
 
+def grade_signals(conn, sales: list[Sale], graded: list[tuple]) -> dict:
+    """For each signal, how the resales that carried it four months before closing compared with their
+    estimates. gap = estimate / price - 1, so a positive gap means it sold below the estimate."""
+    histories = load_histories(conn)
+    out: dict[str, list[float]] = collections.defaultdict(list)
+    for s, as_of, error in graded:
+        out["all_resales"].append(error)
+        found = unit_signals(histories.get(s.bbl, History()), as_of, s.year_built, use_owner=False)
+        for kind in found:
+            out[kind].append(error)
+    summary = {}
+    for kind, gaps in out.items():
+        gaps = sorted(gaps)
+        summary[kind] = {"n": len(gaps), "median_gap": round(gaps[len(gaps) // 2], 4),
+                         "sold_10_below": round(sum(g >= 1 / 0.9 - 1 for g in gaps) / len(gaps), 3)}
+    return summary
+
+
 def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float) -> dict:
     valuer = Valuer(sales, params)
     floor_coef, size_coef, n_fit = valuer.fit(BACKTEST_FROM)
@@ -105,6 +125,7 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
     ).fetchone()["id"]
 
     scored, unscored, unscored_comps = [], collections.Counter(), collections.Counter()
+    graded: list[tuple] = []
     rows = []
     for s in sales:
         if s.sale_date < BACKTEST_FROM:
@@ -123,6 +144,8 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
                    "confidence": p["confidence"], "comp_age": _age_bucket(p["median_comp_age_days"])}
         scored.append({"error": error, **segment})
         rows.append((s, as_of, p, error, segment))
+        if kind == "resale":
+            graded.append((s, as_of, error))
 
     all_resale = [r for r in scored if r["kind"] == "resale"]
     widths = range_widths(all_resale)
@@ -167,6 +190,7 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
         "by_confidence": by("confidence", resale),
         "by_comp_age": by("comp_age", resale),
         "range": {"coverage": RANGE_COVERAGE, "half_width": widths},
+        "signals": grade_signals(conn, sales, graded),
         "gate": gate,
         "lag_days": lag_days,
         "from": BACKTEST_FROM.isoformat(),

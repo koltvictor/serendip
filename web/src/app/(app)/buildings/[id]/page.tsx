@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { StackingPlan, planShape, type PlanUnit } from "@/components/stacking-plan";
 import { Empty, Facts, Notice, PageHeader, Section, TablePanel } from "@/components/ui";
 import { one, query } from "@/lib/db";
-import { CONFIDENCE, FLAG_LABELS, SALE_REASONS, int, titleCase, usd, usdShort } from "@/lib/flags";
+import { CONFIDENCE, FLAG_LABELS, SALE_REASONS, SIGNALS, int, titleCase, usd, usdShort } from "@/lib/flags";
 import { formatDate } from "@/lib/format";
 import { firstName } from "@/lib/people";
 
@@ -29,7 +29,12 @@ type Sale = {
   excluded: boolean;
   user_flags: { reason: string; by: string }[] | null;
 };
-type Unit = PlanUnit & { low_price: string | null; high_price: string | null; confidence: string | null };
+type Unit = PlanUnit & {
+  low_price: string | null;
+  high_price: string | null;
+  confidence: string | null;
+  signals: string[] | null;
+};
 
 export default async function BuildingPage({
   params,
@@ -59,7 +64,9 @@ export default async function BuildingPage({
     query<Unit>(
       `select u.bbl, u.unit_label, u.floor, u.line, u.sqft::float as sqft,
               p.predicted_price, p.predicted_psf, p.low_price, p.high_price, p.confidence, p.method,
-              (select count(*)::int from flags f where f.subject_kind = 'unit' and f.subject_id = u.bbl and f.closed_at is null) as open_flags
+              (select count(*)::int from flags f where f.subject_kind = 'unit' and f.subject_id = u.bbl and f.closed_at is null) as open_flags,
+              (select array_agg(sg.kind order by sg.kind) from signals sg
+                where sg.subject_kind = 'unit' and sg.subject_id = u.bbl) as signals
        from units u left join predictions p on p.subject_id = u.bbl and p.subject_kind = 'unit' and p.kind = 'live'
        where u.building_id = $1
        order by u.floor nulls last, u.line nulls last, u.unit_label`,
@@ -82,6 +89,9 @@ export default async function BuildingPage({
   const older = sales.rows.filter((s) => new Date(s.sale_date) < cutoff);
   const hasPlan = planShape(units.rows) != null;
   const roughCount = valued.filter((u) => u.method === "rough").length;
+  const lienUnits = units.rows.filter((u) => u.signals?.includes("common_charge_lien")).length;
+  const longHeld = units.rows.filter((u) => u.signals?.includes("long_held")).length;
+  const developerHeld = units.rows.filter((u) => u.signals?.includes("developer_unsold")).length;
 
   return (
     <div>
@@ -119,6 +129,24 @@ export default async function BuildingPage({
       {b.legal_use_note && (
         <div className="mt-4">
           <Notice tone="warn">{b.legal_use_note}</Notice>
+        </div>
+      )}
+      {(lienUnits > 0 || longHeld > 0 || developerHeld > 0) && (
+        <div className="mt-4">
+          <Notice tone={lienUnits >= 3 ? "warn" : "plain"}>
+            {[
+              lienUnits > 0 &&
+                `${lienUnits} ${lienUnits === 1 ? "unit has" : "units have"} an open common-charge lien${
+                  lienUnits >= 3 ? ". Several at once can mean the building's finances are weak: ask about a special assessment" : ""
+                }.`,
+              longHeld > 0 && `${longHeld} ${longHeld === 1 ? "unit has" : "units have"} been held 15+ years with no recent mortgage.`,
+              developerHeld > 0 &&
+                `${developerHeld} ${developerHeld === 1 ? "unit looks" : "units look"} never sold by the developer.`,
+            ]
+              .filter(Boolean)
+              .join(" ")}{" "}
+            Open a unit for details.
+          </Notice>
         </div>
       )}
       {flagged === "sale" && (
@@ -204,6 +232,7 @@ function UnitList({ units }: { units: Unit[] }) {
             <th className="r wide">$/sq ft</th>
             <th className="r">Likely range</th>
             <th className="wide">Confidence</th>
+          <th>Signals</th>
           </tr>
         </thead>
         <tbody>
@@ -224,6 +253,7 @@ function UnitList({ units }: { units: Unit[] }) {
               <td className="wide text-slate">
                 {u.confidence ? CONFIDENCE[u.confidence]?.short ?? u.confidence : "No sales to go on"}
               </td>
+              <td className="text-[13px]">{(u.signals ?? []).map((k) => SIGNALS[k]?.short ?? k).join(", ")}</td>
             </tr>
           ))}
         </tbody>

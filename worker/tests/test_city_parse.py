@@ -78,3 +78,45 @@ def test_tidy_spelling_repairs_truncations_but_keeps_saint():
     assert tidy_spelling("88 GREENWICH STRET") == "88 GREENWICH STREET"
     assert tidy_spelling("41 7 AV SOUTH") == "41 7 AV SOUTH"  # type not last: left alone
     assert tidy_spelling("10 ST LUKES PL") == "10 ST LUKES PLACE"
+
+
+def test_owner_kind_keeps_only_the_kind():
+    from serendip.city.parse import owner_kind
+
+    assert owner_kind("DOE, JANE") == "individual"
+    assert owner_kind("SMITH FAMILY REVOCABLE TRUST") == "trust"
+    assert owner_kind("JONES, ROBERT TRSTE") == "trust"
+    assert owner_kind("100 BARCLAY OWNER LLC") == "company"
+    assert owner_kind("") is None and owner_kind(None) is None
+
+
+def test_signals_liens_long_held_and_developer():
+    from datetime import date
+    from serendip.city.signals import History, open_lien_since, unit_signals
+
+    h = History(liens=[(date(2023, 1, 5), "lien")])
+    assert open_lien_since(h, date(2026, 1, 1)) == date(2023, 1, 5)
+    h.liens.append((date(2024, 6, 1), "release"))
+    assert open_lien_since(h, date(2026, 1, 1)) is None
+    assert open_lien_since(h, date(2024, 1, 1)) == date(2023, 1, 5)  # as of before the release
+    assert open_lien_since(History(liens=[(date(2018, 1, 1), "lien")]), date(2026, 1, 1)) is None  # lapsed
+
+    held = History(deeds=[date(2005, 3, 1)], mortgages=[date(2005, 3, 1)])
+    s = unit_signals(held, date(2026, 1, 1), 1990, "individual")
+    assert "long_held" in s and s["long_held"]["since"] == date(2005, 3, 1)
+    assert "long_held" not in unit_signals(held, date(2026, 1, 1), 1990, "company")
+    held.mortgages.append(date(2020, 1, 1))  # refinanced recently: not a signal
+    assert "long_held" not in unit_signals(held, date(2026, 1, 1), 1990, "individual")
+    # Pre-2003 building, no deed in the records: held at least since 2003.
+    assert unit_signals(History(), date(2026, 1, 1), 1925, "trust")["long_held"]["before_records"] is True
+
+    assert "developer_unsold" in unit_signals(History(), date(2026, 1, 1), 2018, "company")
+    assert "developer_unsold" not in unit_signals(History(), date(2026, 1, 1), 2024, "company")  # too new
+
+
+def test_shops_and_parking_are_not_residential():
+    from serendip.city.parse import NON_RESIDENTIAL_LABEL, UNIT_CLASSES
+
+    assert "R8" not in UNIT_CLASSES and "RR" not in UNIT_CLASSES and "R4" in UNIT_CLASSES
+    assert all(NON_RESIDENTIAL_LABEL.match(x) for x in ("COMM", "Retail 1", "PARKING", "CF"))
+    assert not any(NON_RESIDENTIAL_LABEL.match(x) for x in ("12C", "PHA", "4F", "CANAL"))

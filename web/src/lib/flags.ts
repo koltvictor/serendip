@@ -113,3 +113,16 @@ export function titleCase(s: string | null): string {
 export function unitName(label: string | null): string {
   return label ? `Unit ${label}` : "Unit (no number on record)";
 }
+
+/** Signals from a unit's recorded history. "short" is for tables; the unit page writes them out in full. */
+export const SIGNALS: Record<string, { label: string; short: string }> = {
+  common_charge_lien: { label: "Open common-charge lien", short: "Lien" },
+  long_held: { label: "Long-held, no recent mortgage", short: "Long-held" },
+  developer_unsold: { label: "Probably never sold by the developer", short: "Developer-held" },
+};
+
+export function monthYear(d: Date | string | null | undefined): string {
+  if (!d) return "—";
+  const v = typeof d === "string" ? new Date(d) : d;
+  return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "long", year: "numeric" }).format(v);
+}

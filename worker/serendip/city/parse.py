@@ -24,9 +24,12 @@ NTAS = {
     "FINANCIAL": ("MN0101",),
     "SOUTHBRIDGE": ("MN0101",),
 }
-# Residential condo units. Condop apartments (R9) have no unit square footage or deeds
-# in public data, so they wait for listing data in Phase 2.
-UNIT_CLASSES = ("R4", "R1", "R2", "R8", "R6", "RR")
+# Residential condo units: R4 elevator, R1 and R2 smaller buildings, R6 one-to-three-family. Not R8
+# (commercial units in small condos, such as ground-floor shops) or RR (rental units a sponsor holds).
+# Condop apartments (R9) have no unit square footage or deeds in public data, so they wait for listings.
+UNIT_CLASSES = ("R4", "R1", "R2", "R6")
+# Units labeled as shops, offices or parking are left out whatever their class.
+NON_RESIDENTIAL_LABEL = re.compile(r"^(COMM|COMMERCIAL|RETAIL|STORE|SHOP|OFFICE|PARKING|GARAGE|STORAGE|CF)\b", re.I)
 DEED_TYPES = ("DEED", "DEEDO", "CORRD", "DEED, RC", "DEED, LE", "CONDEED", "DEEDP", "DEED COR")
 CORRECTION_TYPES = ("CORRD", "DEED COR")
 
@@ -35,6 +38,21 @@ EXCLUDING = ("nominal", "partial", "multi_lot", "correction", "same_party", "ref
 NOMINAL_MAX = 10_000
 # A sale priced below 40% or above 250% of its building's median $/sf is not a usable comparable.
 OUTLIER_LOW, OUTLIER_HIGH = 0.4, 2.5
+
+_TRUST = re.compile(r"\b(TRUST|TRUSTEE|TRUSTEES|TRSTE|TR|REVOCABLE|ESTATE OF|EST OF)\b")
+
+
+def owner_kind(name: str | None) -> str | None:
+    """The kind of owner on the city's tax roll. Only the kind is kept; the name is never stored."""
+    if not name or not name.strip():
+        return None
+    n = re.sub(r"[.,]", " ", name.upper())
+    if _TRUST.search(n):
+        return "trust"
+    if _ENTITY.search(n) or re.search(r"\b(CONDOMINIUM|SPONSOR|PROPERTIES|GROUP|CO)\b", n):
+        return "company"
+    return "individual"
+
 
 def street_address(address: str | None) -> str | None:
     """DOF sales addresses carry the unit after a comma: "25 ANN STREET, 10" -> "25 ANN STREET"."""

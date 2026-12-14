@@ -129,3 +129,15 @@ def test_scope_takes_tribeca_filed_under_other_labels_only_inside_tribeca():
     assert "(neighborhood='CHINATOWN' AND nta in('MN0102'))" in w
     assert NEIGHBORHOODS["CIVIC CENTER"] == NEIGHBORHOODS["CHINATOWN"] == "TriBeCa"
     assert "LITTLE ITALY" not in NEIGHBORHOODS
+
+
+def test_full_floor_buildings_number_units_by_floor():
+    from serendip.city.parse import full_floor_floors
+    nassau = {f"b{n}": str(n) for n in range(2, 11)}  # 105 Nassau: units 2 to 10 in a 10-floor building
+    assert full_floor_floors(nassau, 10) == {f"b{n}": n for n in range(2, 11)}
+    assert full_floor_floors({**nassau, "ph": "PH"}, 11)["b7"] == 7  # a penthouse doesn't stop it
+    assert full_floor_floors(nassau, 6) == {}  # unit 10 can't be on floor 10 of a 6-floor building
+    assert full_floor_floors(nassau, None) == {}  # floor count unknown: leave it
+    assert full_floor_floors({"a": "2", "b": "3", "c": "4A"}, 10) == {}  # not one apartment per floor
+    assert full_floor_floors({"a": "2", "b": "2"}, 10) == {}  # a number used twice
+    assert full_floor_floors({"a": "3"}, 10) == {}  # one unit tells us nothing

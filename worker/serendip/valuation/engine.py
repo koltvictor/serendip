@@ -22,7 +22,7 @@ import statistics
 from dataclasses import dataclass, field
 from datetime import date
 
-MODEL_VERSION = "v1.1-comps-rough"
+MODEL_VERSION = "v1.2-floors-own-sale"
 
 
 @dataclass(frozen=True)
@@ -32,7 +32,7 @@ class Params:
     index_max_years: float = 3.0
     min_comps: int = 3
     size_decay: float = 0.2
-    same_unit_boost: float = 1.5
+    same_unit_boost: float = 3.0  # a unit's own earlier sale; 1.5 before December 2026, 3 tested better
     same_line_boost: float = 1.3
     developer_weight: float = 0.6
     old_weight: float = 0.25
@@ -215,6 +215,8 @@ class Valuer:
                 continue
             age = (as_of - c.sale_date).days / 365.25
             w = 0.5 ** (age / p.rough_half_life_years) * (p.developer_weight if c.developer else 1.0)
+            if c.bbl == t.bbl:
+                w *= p.same_unit_boost  # a unit's own past sale is the closest comparison there is
             reads.append((e, w, age, c))
         if not reads:
             return None

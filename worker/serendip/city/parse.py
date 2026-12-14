@@ -161,6 +161,25 @@ def floor_and_line(label: str | None) -> tuple[int | None, str | None]:
     return None, None
 
 
+_BARE_NUMBER = re.compile(r"\d{1,2}")
+
+
+def full_floor_floors(labels: dict[str, str | None], stories: float | None) -> dict[str, int]:
+    """Buildings with one apartment per floor number their units by floor: "2", "3" ... "10".
+    When every unit in a building is a bare number (a penthouse aside), each used once and none above
+    the building's floor count, the number is the floor. Returns bbl -> floor for those units, else {}."""
+    if not stories:
+        return {}
+    bare = {bbl: l.strip() for bbl, l in labels.items() if l and _BARE_NUMBER.fullmatch(l.strip())}
+    others = [l for bbl, l in labels.items() if bbl not in bare]
+    if len(bare) < 2 or any(not l or not l.strip().upper().startswith(("PH", "TH")) for l in others):
+        return {}
+    numbers = [int(l) for l in bare.values()]
+    if len(set(numbers)) != len(numbers) or min(numbers) < 1 or max(numbers) > stories:
+        return {}
+    return {bbl: int(l) for bbl, l in bare.items()}
+
+
 def label_from_address(address: str | None) -> str | None:
     if address and "," in address:
         return address.rsplit(",", 1)[1].strip() or None

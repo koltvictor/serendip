@@ -31,6 +31,7 @@ from .parse import (
     OUTLIER_LOW,
     UNIT_CLASSES,
     floor_and_line,
+    full_floor_floors,
     label_from_address,
     clean_addresses,
     owner_kind,
@@ -334,6 +335,8 @@ def run(database_url: str) -> dict:
         for i in sorted(matched, key=lambda i: sales[i]["sale_date"]):
             outside_by_bbl[sales[i]["bbl"]] = flags_by_doc[matched[i][0]]["grantee_outside_nyc"]
         unit_rows = []
+        stories_by_building = {building_ids[c]: max((u["stories"] or 0) for u in us) or billing_lots.get(c, {}).get("stories")
+                               for c, us in by_condo.items() if c in building_ids}
         for u in units.values():
             if u["condo_number"] not in building_ids:
                 continue
@@ -345,6 +348,14 @@ def run(database_url: str) -> dict:
             unit_rows.append(
                 (u["bbl"], building_ids[u["condo_number"]], u["block"], u["lot"], label, floor, line, u["sqft"],
                  u["unit_class"], u["market_value"], u["fy"], outside_by_bbl.get(u["bbl"]), u["owner_kind"]))
+        # One apartment per floor, numbered by floor ("2" ... "10"): the number is the floor.
+        labels_by_building: dict[int, dict[str, str | None]] = collections.defaultdict(dict)
+        for row in unit_rows:
+            labels_by_building[row[1]][row[0]] = row[4]
+        floor_of: dict[str, int] = {}
+        for b_id, labels in labels_by_building.items():
+            floor_of.update(full_floor_floors(labels, stories_by_building.get(b_id)))
+        unit_rows = [(*row[:5], floor_of.get(row[0], row[5]), *row[6:]) for row in unit_rows]
         conn.cursor().executemany(
                 """
                 insert into units (bbl, building_id, block, lot, unit_label, floor, line, sqft, unit_class,

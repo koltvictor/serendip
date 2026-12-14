@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Explain } from "@/components/explain";
 import { Empty, PageHeader, TablePanel } from "@/components/ui";
 import { query } from "@/lib/db";
+import { int } from "@/lib/flags";
 import { formatWhen } from "@/lib/format";
 
 type Row = {
@@ -14,6 +15,10 @@ type Row = {
   parse_status: string;
   reader: { why?: string; listings?: number } | null;
 };
+
+/** Other emails stay on this page this long. The originals stay in the archive regardless: the reader
+ * goes back to a site's older mail when it learns that site. */
+const OTHER_DAYS = 30;
 
 /** What the listing reader made of an email, in a few words. */
 function readAs(row: Row): { text: string; strong?: boolean; warn?: boolean } {
@@ -30,11 +35,21 @@ function readAs(row: Row): { text: string; strong?: boolean; warn?: boolean } {
 }
 
 export default async function InboxPage() {
-  const { rows } = await query<Row>(
-    `select id::text, sender, meta->>'sender_name' as sender_name, subject, received_at, parse_status, meta->'reader' as reader
-     from documents where source = 'email'
-     order by received_at desc limit 200`,
-  );
+  const [main, other] = await Promise.all([
+    // Listing alerts, plus anything not read yet or that couldn't be read: those need an eye on them.
+    query<Row>(
+      `select id::text, sender, meta->>'sender_name' as sender_name, subject, received_at, parse_status, meta->'reader' as reader
+       from documents where source = 'email' and parse_status in ('parsed', 'failed', 'archived')
+       order by received_at desc limit 200`,
+    ),
+    query<Row>(
+      `select id::text, sender, meta->>'sender_name' as sender_name, subject, received_at, parse_status, meta->'reader' as reader
+       from documents where source = 'email' and parse_status in ('ignored', 'duplicate')
+         and received_at > now() - make_interval(days => $1)
+       order by received_at desc limit 200`,
+      [OTHER_DAYS],
+    ),
+  ]);
 
   return (
     <div>
@@ -48,51 +63,83 @@ export default async function InboxPage() {
         }
       />
 
-      {rows.length === 0 ? (
-        <div className="mt-7">
-          <Empty title="No emails yet">
-            Forward a listing alert to in@serendip.gallery, or point a saved search at it.
+      <div className="mt-7">
+        {main.rows.length === 0 ? (
+          <Empty title="No listing alerts yet">
+            Point a saved search at in@serendip.gallery, or forward a listing alert to it.
           </Empty>
-        </div>
-      ) : (
-        <div className="mt-7">
-          <TablePanel minWidth={760}>
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>Subject</th>
-                  <th>From</th>
-                  <th className="wide"><Explain term="read_as">Read as</Explain></th>
-                  <th className="r">Received</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row) => (
-                  <tr key={row.id} className="hover:bg-ground/60">
-                    <td className="max-w-[460px]">
-                      <Link href={`/inbox/${row.id}`} className="row-link font-medium">
-                        {row.subject ?? "(no subject)"}
-                      </Link>
-                    </td>
-                    <td className="max-w-[260px] truncate text-slate">{row.sender_name ?? row.sender ?? "Unknown sender"}</td>
-                    <td className="wide whitespace-nowrap">
-                      {(() => {
-                        const r = readAs(row);
-                        return (
-                          <span className={r.warn ? "font-medium text-oxide" : r.strong ? "font-medium text-ink" : "text-slate"}>
-                            {r.text}
-                          </span>
-                        );
-                      })()}
-                    </td>
-                    <td className="r whitespace-nowrap text-slate">{formatWhen(row.received_at)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </TablePanel>
-        </div>
+        ) : (
+          <MailTable rows={main.rows} />
+        )}
+      </div>
+
+      {other.rows.length > 0 && (
+        <details className="group mt-6 rounded-md border border-mortar bg-panel">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-3.5 text-[14.5px] [&::-webkit-details-marker]:hidden">
+            <span>
+              <span className="font-medium">Other emails</span>{" "}
+              <span className="text-slate">
+                {int(other.rows.length)}: account emails, forwards, and mail from sites we don&apos;t read yet
+              </span>
+            </span>
+            <span className="shrink-0 text-slate group-open:hidden">Show</span>
+            <span className="hidden shrink-0 text-slate group-open:inline">Hide</span>
+          </summary>
+          <div className="border-t border-mortar px-0 pb-1">
+            <MailTable rows={other.rows} bare />
+            <p className="px-5 py-3 text-[13px] text-slate">
+              These leave this list after {OTHER_DAYS} days. The originals stay in the archive, and when a site&apos;s
+              alerts get a reader, its older emails are read too.
+            </p>
+          </div>
+        </details>
       )}
     </div>
   );
+}
+
+function MailTable({ rows, bare = false }: { rows: Row[]; bare?: boolean }) {
+  const table = (
+    <table className="data">
+      <thead>
+        <tr>
+          <th>Subject</th>
+          <th>From</th>
+          <th className="wide">
+            <Explain term="read_as">Read as</Explain>
+          </th>
+          <th className="r">Received</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => {
+          const r = readAs(row);
+          return (
+            <tr key={row.id} className="hover:bg-ground/60">
+              <td className="max-w-[460px]">
+                <Link href={`/inbox/${row.id}`} className="row-link font-medium">
+                  {row.subject ?? "(no subject)"}
+                </Link>
+              </td>
+              <td className="max-w-[260px] truncate text-slate">{row.sender_name ?? row.sender ?? "Unknown sender"}</td>
+              <td className="wide whitespace-nowrap">
+                <span className={r.warn ? "font-medium text-oxide" : r.strong ? "font-medium text-ink" : "text-slate"}>
+                  {r.text}
+                </span>
+              </td>
+              <td className="r whitespace-nowrap text-slate">{formatWhen(row.received_at)}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+  // Inside the Other emails card, which already draws the border: just let a narrow screen scroll it.
+  if (bare)
+    return (
+      <div className="relative overflow-x-auto">
+        <div className="min-w-[520px]">{table}</div>
+      </div>
+    );
+  return <TablePanel minWidth={760}>{table}</TablePanel>;
 }

@@ -1,3 +1,6 @@
+import { cookies } from "next/headers";
+
+import { setExplanations } from "@/app/(app)/explain-actions";
 import { PageHeader, Section, TablePanel } from "@/components/ui";
 import { query } from "@/lib/db";
 
@@ -27,6 +30,7 @@ const GROUPS: { title: string; note: string; keys: string[] }[] = [
 
 export default async function SettingsPage() {
   const { rows } = await query<Setting>("select key, value, note from settings");
+  const explainOn = (await cookies()).get("serendip_explain")?.value !== "off";
   const byKey = new Map(rows.map((r) => [r.key, r]));
   const listed = new Set(GROUPS.flatMap((g) => g.keys));
   const others = rows.filter((r) => !listed.has(r.key));
@@ -54,6 +58,23 @@ export default async function SettingsPage() {
           </TablePanel>
         </Section>
       ))}
+      <Section
+        title="Explanations"
+        note="Underlined labels and the small question marks explain what a number means: hover on a computer, tap on a phone. This switch applies to this browser only."
+      >
+        <form action={setExplanations} className="flex flex-wrap items-center gap-4">
+          <input type="hidden" name="on" value={explainOn ? "0" : "1"} />
+          <p className="text-[15px]">
+            Explanations are <strong className="font-[620]">{explainOn ? "on" : "off"}</strong>.
+          </p>
+          <button
+            type="submit"
+            className="rounded-md border border-mortar bg-panel px-3.5 py-1.5 text-[14px] font-medium hover:border-ink"
+          >
+            {explainOn ? "Turn off" : "Turn on"}
+          </button>
+        </form>
+      </Section>
     </div>
   );
 }

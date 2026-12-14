@@ -73,16 +73,19 @@ export default async function BriefPage() {
           items={[
             {
               label: "Emails received",
+              help: "emails",
               value: int(docs?.total ?? 0),
               note: `${docs?.week ?? 0} in the last 7 days`,
             },
             {
               label: "Mail last checked",
+              help: "mail_checked",
               value: intake ? formatAgo(intake.finished_at ?? intake.started_at) : "Never",
               note: intake ? statusNote(intake) : "The worker hasn't run yet",
             },
             {
               label: "Last backup",
+              help: "backup",
               value: backup ? formatAgo(backup.finished_at ?? backup.started_at) : "Never",
               note: backup
                 ? backup.status === "ok"
@@ -92,6 +95,7 @@ export default async function BriefPage() {
             },
             {
               label: "Typical miss",
+              help: "typical_miss",
               value: accuracy?.median_error != null ? pct(accuracy.median_error) : "—",
               note: accuracy?.median_error != null ? `Target ${pct(accuracy.gate ?? 0.07, 0)}` : "Runs after the city records load",
             },

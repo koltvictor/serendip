@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { Explain } from "@/components/explain";
+import type { Term } from "@/lib/glossary";
 
 import { Empty, PageHeader, TablePanel } from "@/components/ui";
 import { query } from "@/lib/db";
@@ -20,7 +22,10 @@ type Row = {
 const FIRST = 100;
 
 /** Sortable columns. Each sorts with empty values last, whichever direction. */
-const SORTS: Record<string, { sql: string[]; label: string; first: "asc" | "desc"; align?: "r"; wide?: boolean }> = {
+const SORTS: Record<
+  string,
+  { sql: string[]; label: string; first: "asc" | "desc"; align?: "r"; wide?: boolean; help?: Term }
+> = {
   // By street, then house number: Beach Street before Warren Street, 11 before 101.
   name: {
     sql: ["regexp_replace(b.address, '^[0-9][0-9A-Z-]*\\s+', '')", "substring(b.address from '^(\\d+)')::int"],
@@ -28,11 +33,11 @@ const SORTS: Record<string, { sql: string[]; label: string; first: "asc" | "desc
     first: "asc",
   },
   neighborhood: { sql: ["b.neighborhood"], label: "Neighborhood", first: "asc", wide: true },
-  built: { sql: ["b.year_built"], label: "Built", first: "desc", align: "r", wide: true },
-  units: { sql: ["b.residential_units"], label: "Units", first: "desc", align: "r", wide: true },
-  sales: { sql: ["sales_3y"], label: "Sales, last 3 years", first: "desc", align: "r" },
-  psf: { sql: ["median_psf"], label: "Typical $/sq ft", first: "desc", align: "r" },
-  last: { sql: ["last_sale"], label: "Last sale", first: "desc", align: "r", wide: true },
+  built: { sql: ["b.year_built"], label: "Built", first: "desc", align: "r", wide: true, help: "built" },
+  units: { sql: ["b.residential_units"], label: "Units", first: "desc", align: "r", wide: true, help: "units" },
+  sales: { sql: ["sales_3y"], label: "Sales, last 3 years", first: "desc", align: "r", help: "sales_3y" },
+  psf: { sql: ["median_psf"], label: "Typical $/sq ft", first: "desc", align: "r", help: "typical_psf" },
+  last: { sql: ["last_sale"], label: "Last sale", first: "desc", align: "r", wide: true, help: "last_sale" },
 };
 
 export default async function BuildingsPage({
@@ -147,6 +152,7 @@ export default async function BuildingsPage({
                             {active ? (dir === "asc" ? "↑" : "↓") : ""}
                           </span>
                         </Link>
+                        {c.help && <Explain term={c.help} icon />}
                       </th>
                     );
                   })}

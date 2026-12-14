@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Explain } from "@/components/explain";
 
 import { closeFlag } from "@/app/(app)/flags/actions";
 import { Empty, Facts, PageHeader, Section, TablePanel } from "@/components/ui";
@@ -99,7 +100,7 @@ export default async function AccuracyPage() {
       <section className="mt-7 rounded-md border border-mortar bg-panel px-5 py-6 sm:px-7">
         <div className="grid gap-6 md:grid-cols-[auto_1fr] md:items-end md:gap-10">
           <div>
-            <p className="text-[13.5px] text-slate">Typical miss</p>
+            <p className="text-[13.5px] text-slate"><Explain term="typical_miss">Typical miss</Explain></p>
             <p className="mt-1 text-[48px] font-[640] leading-none tracking-[-0.03em]">{pct(miss)}</p>
           </div>
           <div className="max-w-[60ch]">
@@ -124,10 +125,11 @@ export default async function AccuracyPage() {
       <Facts
         className="mt-4"
         items={[
-          { label: "Within 10%", value: pct(s.resale.within_10, 0), note: `Within 5%: ${pct(s.resale.within_5, 0)}` },
-          { label: "Leans", value: leans(s.resale.bias), note: "On a typical sale" },
+          { label: "Within 10%", help: "within_10", value: pct(s.resale.within_10, 0), note: `Within 5%: ${pct(s.resale.within_5, 0)}` },
+          { label: "Leans", help: "leans", value: leans(s.resale.bias), note: "On a typical sale" },
           {
             label: "Has an estimate",
+            help: "has_estimate",
             value: pct(s.coverage.resale, 0),
             note: s.coverage_with_rough?.resale
               ? `${pct(s.coverage_with_rough.resale, 0)} with rough estimates`
@@ -135,15 +137,26 @@ export default async function AccuracyPage() {
           },
           {
             label: "Likely range holds",
+            help: "range_holds",
             value: `${inside} in 10`,
             note: widths ? `About ±${Math.round(widths.high * 100)}% at high confidence` : "Of past sales",
           },
         ]}
       />
 
+      <WorkedExample
+        miss={miss}
+        within10={s.resale.within_10 ?? null}
+        bias={s.resale.bias ?? null}
+        inside={inside}
+        halfWidth={widths?.high ?? null}
+        bar={bar}
+      />
+
       <Section title="What this means for deals">
         <p className="max-w-[68ch]">
-          A listing has to be at least <strong className="font-[620]">{pct(bar)}</strong> below its estimate before it
+          A listing has to be at least <strong className="font-[620]">{pct(bar)}</strong>{" "}
+          <Explain term="cheap_bar">below its estimate</Explain> before it
           counts as cheap. That&apos;s {times} times the typical miss, so an estimating error alone can&apos;t put a
           unit on the list. Every point of accuracy gained lowers that bar and lets more real deals through.
         </p>
@@ -164,9 +177,9 @@ export default async function AccuracyPage() {
         >
           <Facts
             items={[
-              { label: "Typical miss", value: pct(s.rough.median_error), note: `${s.rough.n.toLocaleString("en-US")} resales tested` },
-              { label: "Within 10%", value: pct(s.rough.within_10, 0), note: `Within 5%: ${pct(s.rough.within_5, 0)}` },
-              { label: "Leans", value: leans(s.rough.bias), note: "On a typical sale" },
+              { label: "Typical miss", help: "typical_miss", value: pct(s.rough.median_error), note: `${s.rough.n.toLocaleString("en-US")} resales tested` },
+              { label: "Within 10%", help: "within_10", value: pct(s.rough.within_10, 0), note: `Within 5%: ${pct(s.rough.within_5, 0)}` },
+              { label: "Leans", help: "leans", value: leans(s.rough.bias), note: "On a typical sale" },
               {
                 label: "Likely range holds",
                 value: `${inside} in 10`,
@@ -193,9 +206,9 @@ export default async function AccuracyPage() {
               <thead>
                 <tr>
                   <th>&nbsp;</th>
-                  <th className="r">Sales</th>
-                  <th className="r">Sold below estimate by</th>
-                  <th className="r">Sold 10%+ below</th>
+                  <th className="r"><Explain term="sales_tested">Sales</Explain></th>
+                  <th className="r"><Explain term="sold_below_by">Sold below estimate by</Explain></th>
+                  <th className="r"><Explain term="sold_10_below">Sold 10%+ below</Explain></th>
                 </tr>
               </thead>
               <tbody>
@@ -321,10 +334,10 @@ function Breakdown({
           <thead>
             <tr>
               <th>&nbsp;</th>
-              <th className="r">Sales tested</th>
-              <th className="r">Typical miss</th>
-              <th className="r wide">Within 10%</th>
-              <th className="r">Leans</th>
+              <th className="r"><Explain term="sales_tested">Sales tested</Explain></th>
+              <th className="r"><Explain term="typical_miss">Typical miss</Explain></th>
+              <th className="r wide"><Explain term="within_10">Within 10%</Explain></th>
+              <th className="r"><Explain term="leans">Leans</Explain></th>
             </tr>
           </thead>
           <tbody>
@@ -340,6 +353,68 @@ function Breakdown({
           </tbody>
         </table>
       </TablePanel>
+    </Section>
+  );
+}
+
+const EXAMPLE = 2_000_000;
+
+/** The headline figures, read off one $2M apartment, so they mean something in dollars. */
+function WorkedExample({
+  miss,
+  within10,
+  bias,
+  inside,
+  halfWidth,
+  bar,
+}: {
+  miss: number;
+  within10: number | null;
+  bias: number | null;
+  inside: number;
+  halfWidth: number | null;
+  bar: number;
+}) {
+  const off = EXAMPLE * miss;
+  const tilt = bias == null || Math.abs(bias) < 0.005 ? null : bias;
+  return (
+    <Section
+      title="Reading these numbers"
+      note="Say the system estimates an apartment at $2M. Here is what each figure above means for it."
+    >
+      <dl className="grid max-w-[72ch] gap-x-6 gap-y-3 text-[15px] sm:grid-cols-[11rem_1fr]">
+        <dt className="font-[620]">Typical miss</dt>
+        <dd>
+          Half the time, the real sale price lands within {usdShort(off)} of $2M: somewhere between{" "}
+          {usdShort(EXAMPLE - off)} and {usdShort(EXAMPLE + off)}. The other half, it lands further out.
+        </dd>
+        <dt className="font-[620]">Within 10%</dt>
+        <dd>
+          {pct(within10, 0)} of the time, the real price lands between $1.8M and $2.2M.
+        </dd>
+        <dt className="font-[620]">Leans</dt>
+        <dd>
+          {tilt == null
+            ? "Estimates are as likely to come out too high as too low, so there's no tilt to correct for."
+            : `Estimates tend to come out ${pct(Math.abs(tilt))} too ${tilt > 0 ? "high" : "low"}, so a $2M estimate typically means a ${usdShort(EXAMPLE / (1 + tilt))} apartment.`}
+        </dd>
+        <dt className="font-[620]">Likely range</dt>
+        <dd>
+          {halfWidth != null ? (
+            <>
+              At high confidence, the estimate comes with a range of about {usdShort(EXAMPLE * (1 - halfWidth))} to{" "}
+              {usdShort(EXAMPLE * (1 + halfWidth))}. {inside} in 10 real prices land inside it.
+            </>
+          ) : (
+            <>{inside} in 10 real prices land inside the range shown with each estimate.</>
+          )}
+        </dd>
+        <dt className="font-[620]">Cheap enough</dt>
+        <dd>
+          To count as cheap, it has to be listed at {usdShort(EXAMPLE * (1 - bar))} or less. Anything closer to $2M
+          could just be the estimate being off.
+        </dd>
+      </dl>
     </Section>
   );
 }

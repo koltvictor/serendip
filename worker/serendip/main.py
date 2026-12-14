@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 import sys
 
+import psycopg
+
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -57,8 +59,14 @@ def make_jobs(config: Config):
             conn.commit()
 
     def city_job():
-        with job_run(config.database_url, "city") as detail:
-            detail.update(city_load.run(config.database_url))
+        # One city refresh at a time. The lock lives on its own connection, held with no transaction open,
+        # and goes away by itself if the worker dies.
+        with psycopg.connect(config.database_url, autocommit=True) as lock:
+            if not lock.execute("select pg_try_advisory_lock(7311)").fetchone()[0]:
+                log.info("city refresh already running; skipped this one")
+                return
+            with job_run(config.database_url, "city") as detail:
+                detail.update(city_load.run(config.database_url))
         valuation_job()
 
     return {"intake": intake_job, "backup": backup_job, "housekeeping": housekeeping_job,

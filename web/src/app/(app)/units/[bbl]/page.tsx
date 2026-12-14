@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Explain } from "@/components/explain";
 import { notFound } from "next/navigation";
 
 import { closeFlag, flagUnit } from "@/app/(app)/flags/actions";
@@ -179,9 +180,9 @@ export default async function UnitPage({
                   <th>Unit</th>
                   <th className="r wide">Sq ft</th>
                   <th className="r">Sold for</th>
-                  <th className="r wide">$/sq ft then</th>
-                  <th className="r">$/sq ft adjusted to this unit</th>
-                  <th className="r">Counts for</th>
+                  <th className="r wide"><Explain term="psf_then">$/sq ft then</Explain></th>
+                  <th className="r"><Explain term="adjusted_psf">$/sq ft adjusted to this unit</Explain></th>
+                  <th className="r"><Explain term="counts_for">Counts for</Explain></th>
                 </tr>
               </thead>
               <tbody>
@@ -372,18 +373,20 @@ function EstimateBlock({ e, inside, typicalMiss }: { e: Estimate; inside: number
   return (
     <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] md:gap-10">
       <div>
-        <p className="text-[13.5px] text-slate">{rough ? "Rough estimate today" : "Estimated value today"}</p>
+        <p className="text-[13.5px] text-slate">
+          <Explain term={rough ? "rough" : "estimate"}>{rough ? "Rough estimate today" : "Estimated value today"}</Explain>
+        </p>
         <p className="mt-1 text-[44px] font-[640] leading-none tracking-[-0.03em]">{usdShort(e.predicted_price)}</p>
         <p className="mt-2 text-slate">{usd(e.predicted_psf)} per sq ft</p>
       </div>
       <div>
         <RangeBar low={Number(e.low_price)} mid={Number(e.predicted_price)} high={Number(e.high_price)} />
         <p className="mt-3 text-[14px]">
-          Likely range {usdShort(e.low_price)} to {usdShort(e.high_price)}.{" "}
+          <Explain term="likely_range">Likely range</Explain> {usdShort(e.low_price)} to {usdShort(e.high_price)}.{" "}
           <span className="text-slate">{inside} in 10 past sales landed inside a range like this.</span>
         </p>
         <p className="mt-2 text-[14px]">
-          {conf?.label ?? e.confidence}.{" "}
+          <Explain term={rough ? "rough" : "confidence"}>{conf?.label ?? e.confidence}</Explain>.{" "}
           <span className="text-slate">
             {conf?.explain} Based on {e.n_comps} {e.n_comps === 1 ? "sale" : "sales"} in the building over the last{" "}
             {rough ? "ten" : "five"} years.

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Explain } from "@/components/explain";
 
 import { int, usd, usdShort } from "@/lib/flags";
 
@@ -91,7 +92,7 @@ export function StackingPlan({ units }: { units: PlanUnit[] }) {
         </table>
       </div>
       <p className="mt-2 text-[12.5px] text-slate">
-        Each cell is a unit&apos;s estimated $ per sq ft. Darker means pricier than the building&apos;s typical{" "}
+        <Explain term="grid">How to read this</Explain>: each cell is a unit&apos;s estimated $ per sq ft. Darker means pricier than the building&apos;s typical{" "}
         {median ? usd(median) : ""}. A ~ marks a rough estimate. A dashed outline means someone flagged it.
         {unplaced.length > 0 && ` ${unplaced.length} units with unusual numbers are in the list below.`}
       </p>

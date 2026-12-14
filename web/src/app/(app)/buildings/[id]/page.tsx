@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Explain } from "@/components/explain";
 import { notFound } from "next/navigation";
 
 import { StackingPlan, planShape, type PlanUnit } from "@/components/stacking-plan";
@@ -109,10 +110,11 @@ export default async function BuildingPage({
         className="mt-6"
         items={[
           { label: "Neighborhood", value: b.neighborhood },
-          { label: "Built", value: b.year_built ?? "Unknown" },
+          { label: "Built", value: b.year_built ?? "Unknown", help: "built" },
           { label: "Floors", value: b.stories ? Math.round(Number(b.stories)) : "—" },
           {
             label: "Units",
+            help: "units",
             value: int(b.residential_units),
             note: roughCount
               ? `${int(valued.length)} with an estimate, ${int(roughCount)} rough`
@@ -120,10 +122,11 @@ export default async function BuildingPage({
           },
           {
             label: "Typical $/sq ft",
+            help: "typical_psf",
             value: stats?.median_psf ? usd(stats.median_psf) : "—",
             note: stats?.median_psf ? "Resales, last 2 years" : "Needs 3 resales in 2 years",
           },
-          { label: "Sales, last 3 years", value: int(stats?.sales_3y ?? 0), note: "Counted toward estimates" },
+          { label: "Sales, last 3 years", value: int(stats?.sales_3y ?? 0), note: "Counted toward estimates", help: "sales_3y" },
         ]}
       />
       {b.legal_use_note && (
@@ -228,11 +231,11 @@ function UnitList({ units }: { units: Unit[] }) {
           <tr>
             <th>Unit</th>
             <th className="r wide">Sq ft</th>
-            <th className="r">Estimate</th>
-            <th className="r wide">$/sq ft</th>
-            <th className="r">Likely range</th>
-            <th className="wide">Confidence</th>
-          <th>Signals</th>
+            <th className="r"><Explain term="estimate">Estimate</Explain></th>
+            <th className="r wide"><Explain term="price_per_sqft">$/sq ft</Explain></th>
+            <th className="r"><Explain term="likely_range">Likely range</Explain></th>
+            <th className="wide"><Explain term="confidence">Confidence</Explain></th>
+            <th><Explain term="signals">Signals</Explain></th>
           </tr>
         </thead>
         <tbody>
@@ -272,9 +275,9 @@ function SalesTable({ rows, buildingId }: { rows: Sale[]; buildingId: string }) 
             <th>Unit</th>
             <th className="r wide">Sq ft</th>
             <th className="r">Price</th>
-            <th className="r">$/sq ft</th>
-            <th>Counts?</th>
-            <th>Why</th>
+            <th className="r"><Explain term="price_per_sqft">$/sq ft</Explain></th>
+            <th><Explain term="counts">Counts?</Explain></th>
+            <th><Explain term="why">Why</Explain></th>
             <th>
               <span className="sr-only">Flag</span>
             </th>

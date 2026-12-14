@@ -1,3 +1,6 @@
+import { cookies } from "next/headers";
+
+import { ExplainProvider } from "@/components/explain";
 import { requireUser } from "@/lib/auth";
 import { firstName } from "@/lib/people";
 
@@ -6,6 +9,7 @@ import { Nav } from "./nav";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
+  const explain = (await cookies()).get("serendip_explain")?.value !== "off";
   return (
     <div className="mx-auto max-w-[1120px] px-5 sm:px-8">
       <header className="border-b border-mortar">
@@ -29,7 +33,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <Nav />
         </div>
       </header>
-      <main className="pt-9 pb-20">{children}</main>
+      <main className="pt-9 pb-20">
+        <ExplainProvider on={explain}>{children}</ExplainProvider>
+      </main>
     </div>
   );
 }

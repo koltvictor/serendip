@@ -1,5 +1,8 @@
 import Link from "next/link";
 
+import { Explain } from "@/components/explain";
+import type { Term } from "@/lib/glossary";
+
 export type Crumb = { href: string; label: string };
 
 export function PageHeader({ title, lead, crumbs }: { title: string; lead?: React.ReactNode; crumbs?: Crumb[] }) {
@@ -23,7 +26,7 @@ export function PageHeader({ title, lead, crumbs }: { title: string; lead?: Reac
   );
 }
 
-export type Fact = { label: string; value: React.ReactNode; note?: React.ReactNode };
+export type Fact = { label: string; value: React.ReactNode; note?: React.ReactNode; help?: Term };
 
 /** A row of labeled facts in one panel, divided by rules. Wraps to two columns on a phone. */
 export function Facts({ items, className = "" }: { items: Fact[]; className?: string }) {
@@ -33,7 +36,7 @@ export function Facts({ items, className = "" }: { items: Fact[]; className?: st
     >
       {items.map((f) => (
         <div key={f.label} className="-mb-px -mr-px border-r border-b border-mortar px-4 py-3.5 sm:border-b-0">
-          <dt className="text-[12.5px] text-slate">{f.label}</dt>
+          <dt className="text-[12.5px] text-slate">{f.help ? <Explain term={f.help}>{f.label}</Explain> : f.label}</dt>
           <dd className="mt-0.5 text-[19px] font-[560] tracking-[-0.01em]">{f.value}</dd>
           {f.note && <dd className="mt-0.5 text-[12.5px] text-faint">{f.note}</dd>}
         </div>

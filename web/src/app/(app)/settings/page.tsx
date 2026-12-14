@@ -34,8 +34,11 @@ function display(key: string, value: unknown): string {
   if (Array.isArray(value)) return value.join(", ");
   if (typeof value === "number") {
     if (key.endsWith("_usd")) return `$${value.toLocaleString("en-US")}`;
-    if (key.endsWith("_pct") || key.includes("cushion") || key.includes("band")) return `${Math.round(value * 100)}%`;
+    if (key.endsWith("_pct") || key.includes("cushion") || key.includes("band") || key.includes("error"))
+      return `${Math.round(value * 100)}%`;
     if (key.includes("multiple")) return `${value}×`;
+    if (key.endsWith("_days")) return `${value} days`;
+    if (key.endsWith("_years")) return `${value} years`;
   }
   return String(value);
 }

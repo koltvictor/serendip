@@ -1,7 +1,7 @@
 """Worker entry point.
 
     python -m serendip.main            run migrations, then the scheduler (production)
-    python -m serendip.main once intake   run one job now: intake | backup | housekeeping
+    python -m serendip.main once intake   run one job now: intake | backup | housekeeping | city | valuation
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from . import backup, housekeeping, intake, migrate
+from .city import load as city_load
+from .valuation import run as valuation_run
 from .config import Config
 from .runs import job_run
 from .storage import open_storage
@@ -37,7 +39,17 @@ def make_jobs(config: Config):
         with job_run(config.database_url, "housekeeping") as detail:
             detail.update(housekeeping.run(config.database_url))
 
-    return {"intake": intake_job, "backup": backup_job, "housekeeping": housekeeping_job}
+    def valuation_job():
+        with job_run(config.database_url, "valuation") as detail:
+            detail.update(valuation_run.run(config.database_url))
+
+    def city_job():
+        with job_run(config.database_url, "city") as detail:
+            detail.update(city_load.run(config.database_url))
+        valuation_job()
+
+    return {"intake": intake_job, "backup": backup_job, "housekeeping": housekeeping_job,
+            "city": city_job, "valuation": valuation_job}
 
 
 def main(argv: list[str]) -> int:
@@ -61,6 +73,8 @@ def main(argv: list[str]) -> int:
     scheduler.add_job(jobs["intake"], "interval", minutes=config.intake_interval_minutes, id="intake", **common)
     scheduler.add_job(jobs["backup"], CronTrigger(hour=3, minute=30, timezone=config.market_tz), id="backup", **common)
     scheduler.add_job(jobs["housekeeping"], CronTrigger(hour=4, minute=0, timezone=config.market_tz), id="housekeeping", **common)
+    # City records refresh weekly; ACRIS and DOF update on their own weekly-to-monthly cycles.
+    scheduler.add_job(jobs["city"], CronTrigger(day_of_week="sun", hour=1, minute=0, timezone=config.market_tz), id="city", **common)
 
     try:
         jobs["intake"]()

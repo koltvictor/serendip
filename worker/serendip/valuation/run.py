@@ -1,0 +1,176 @@
+"""Backtest the valuation against recorded sales, then value every unit as of today.
+
+Backtest: every usable sale since BACKTEST_FROM is predicted with what was known `lag` days before
+it closed (comparables already public, the price index as it stood, floor and size effects fitted
+on sales before BACKTEST_FROM). The errors are summarised per segment and stored with the run.
+"""
+
+from __future__ import annotations
+
+import collections
+import logging
+from datetime import date, timedelta
+
+from psycopg.types.json import Jsonb
+
+from ..db import connect
+from .engine import MODEL_VERSION, Params, Sale, Target, Valuer
+
+log = logging.getLogger("serendip.valuation")
+BACKTEST_FROM = date(2023, 1, 1)
+
+
+def _settings(conn) -> dict:
+    return {r["key"]: r["value"] for r in conn.execute("select key, value from settings")}
+
+
+def load_sales(conn) -> list[Sale]:
+    rows = conn.execute(
+        """
+        select s.id, s.bbl, u.building_id, b.neighborhood, s.sale_date, s.known_date, s.price::float as price,
+               u.sqft::float as sqft, u.floor, u.line, u.market_value::float as market_value, s.flags, b.year_built
+        from sales s
+        join units u on u.bbl = s.bbl
+        join buildings b on b.id = u.building_id
+        where not s.excluded and s.price > 0 and u.sqft > 0
+        """
+    ).fetchall()
+    return [Sale(**r) for r in rows]
+
+
+def _era(year: int | None) -> str:
+    if not year:
+        return "unknown"
+    return "prewar" if year < 1940 else ("postwar" if year < 2000 else "new")
+
+
+def _age_bucket(days: int) -> str:
+    years = days / 365.25
+    return "under 1 year" if years < 1 else ("1 to 2 years" if years < 2 else "over 2 years")
+
+
+def summarise(rows: list[dict]) -> dict:
+    errors = [r["error"] for r in rows]
+    if not errors:
+        return {"n": 0}
+    absolute = sorted(abs(e) for e in errors)
+    signed = sorted(errors)
+    return {
+        "n": len(errors),
+        "median_error": round(absolute[len(absolute) // 2], 4),
+        "within_5": round(sum(e <= 0.05 for e in absolute) / len(absolute), 3),
+        "within_10": round(sum(e <= 0.10 for e in absolute) / len(absolute), 3),
+        "bias": round(signed[len(signed) // 2], 4),
+    }
+
+
+def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float) -> dict:
+    valuer = Valuer(sales, params)
+    floor_coef, size_coef, n_fit = valuer.fit(BACKTEST_FROM)
+    run_id = conn.execute(
+        "insert into accuracy_runs (model_version, params) values (%s, %s) returning id",
+        (MODEL_VERSION, Jsonb({**params.__dict__, "lag_days": lag_days, "floor_coef": floor_coef,
+                               "size_coef": size_coef, "fit_n": n_fit, "from": BACKTEST_FROM.isoformat()})),
+    ).fetchone()["id"]
+
+    scored, unscored = [], collections.Counter()
+    rows = []
+    for s in sales:
+        if s.sale_date < BACKTEST_FROM:
+            continue
+        kind = "developer" if s.developer else "resale"
+        as_of = s.sale_date - timedelta(days=lag_days)
+        t = Target(s.bbl, s.building_id, s.neighborhood, s.sqft, s.floor, s.line, s.market_value, before=s.sale_date)
+        p = valuer.predict(t, as_of)
+        if p is None:
+            unscored[kind] += 1
+            continue
+        error = p["predicted_price"] / s.price - 1
+        segment = {"kind": kind, "neighborhood": s.neighborhood, "era": _era(s.year_built),
+                   "confidence": p["confidence"], "comp_age": _age_bucket(p["median_comp_age_days"])}
+        scored.append({"error": error, **segment})
+        rows.append((run_id, s.bbl, s.id, as_of, p["predicted_price"], p["predicted_psf"], p["low_price"],
+                     p["high_price"], p["n_comps"], p["median_comp_age_days"], p["dispersion"], p["confidence"],
+                     Jsonb(p["comps"]), s.price, round(error, 4), Jsonb(segment)))
+
+    conn.cursor().executemany(
+        """
+        insert into predictions (kind, model_version, run_id, bbl, sale_id, as_of, predicted_price, predicted_psf,
+          low_price, high_price, n_comps, median_comp_age_days, dispersion, confidence, comps, actual_price,
+          error_pct, segment)
+        values ('backtest', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        [(MODEL_VERSION, *r) for r in rows],
+    )
+
+    resale = [r for r in scored if r["kind"] == "resale"]
+    by = lambda key, pool: {  # noqa: E731
+        value: summarise([r for r in pool if r[key] == value])
+        for value in sorted({r[key] for r in pool})
+    }
+    total = {k: sum(1 for s in sales if s.sale_date >= BACKTEST_FROM and (s.developer == (k == "developer"))) for k in ("resale", "developer")}
+    summary = {
+        "resale": summarise(resale),
+        "developer": summarise([r for r in scored if r["kind"] == "developer"]),
+        "coverage": {k: round((total[k] - unscored[k]) / total[k], 3) if total[k] else None for k in total},
+        "by_neighborhood": by("neighborhood", resale),
+        "by_era": by("era", resale),
+        "by_confidence": by("confidence", resale),
+        "by_comp_age": by("comp_age", resale),
+        "gate": gate,
+        "lag_days": lag_days,
+        "from": BACKTEST_FROM.isoformat(),
+    }
+    gate_pass = bool(resale) and summary["resale"]["median_error"] <= gate
+    conn.execute("update accuracy_runs set summary = %s, gate_pass = %s where id = %s", (Jsonb(summary), gate_pass, run_id))
+    conn.execute("delete from predictions where kind = 'backtest' and run_id <> %s", (run_id,))
+    conn.commit()
+    return {"run_id": run_id, "resale": summary["resale"], "coverage": summary["coverage"], "gate_pass": gate_pass}
+
+
+def value_today(conn, sales: list[Sale], params: Params) -> dict:
+    today = date.today()
+    valuer = Valuer(sales, params)
+    valuer.fit(today)
+    units = conn.execute(
+        """
+        select u.bbl, u.building_id, b.neighborhood, u.sqft::float as sqft, u.floor, u.line,
+               u.market_value::float as market_value
+        from units u join buildings b on b.id = u.building_id
+        where u.sqft > 0
+        """
+    ).fetchall()
+    rows = []
+    for u in units:
+        p = valuer.predict(Target(**u), today)
+        if p:
+            rows.append((MODEL_VERSION, u["bbl"], today, p["predicted_price"], p["predicted_psf"], p["low_price"],
+                         p["high_price"], p["n_comps"], p["median_comp_age_days"], p["dispersion"],
+                         p["confidence"], Jsonb(p["comps"])))
+    conn.execute("delete from predictions where kind = 'live'")
+    conn.cursor().executemany(
+        """
+        insert into predictions (kind, model_version, bbl, as_of, predicted_price, predicted_psf, low_price,
+          high_price, n_comps, median_comp_age_days, dispersion, confidence, comps)
+        values ('live', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        rows,
+    )
+    conn.commit()
+    return {"units": len(units), "valued": len(rows)}
+
+
+def run(database_url: str) -> dict:
+    with connect(database_url) as conn:
+        settings = _settings(conn)
+        params = Params(
+            half_life_years=float(settings.get("comp_half_life_years", 1.5)),
+            max_age_years=float(settings.get("comp_max_age_years", 5)),
+            index_max_years=float(settings.get("index_max_years", 3)),
+            min_comps=int(settings.get("min_comparables", 3)),
+        )
+        sales = load_sales(conn)
+        result = backtest(conn, sales, params, int(settings.get("backtest_lag_days", 120)),
+                          float(settings.get("gate_median_error", 0.07)))
+        result["today"] = value_today(conn, sales, params)
+    return result

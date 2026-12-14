@@ -1,0 +1,101 @@
+"""Pure parsing rules: unit labels, deed parties. Tested in tests/test_city_parse.py."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+
+# Version 1 scope. DOF's neighborhood labels, limited to the city's 2020 neighborhood
+# areas so that DOF's "TRIBECA" doesn't pull in Battery Park City (ground leases).
+NEIGHBORHOODS = {
+    "TRIBECA": "TriBeCa",
+    "SOHO": "SoHo",
+    "GREENWICH VILLAGE-WEST": "West Village",
+    "GREENWICH VILLAGE-CENTRAL": "Greenwich Village & NoHo",
+}
+NTAS = ("MN0102", "MN0201", "MN0202", "MN0203")
+# Residential condo units. Condop apartments (R9) have no unit square footage or deeds
+# in public data, so they wait for listing data in Phase 2.
+UNIT_CLASSES = ("R4", "R1", "R2", "R8", "R6", "RR")
+DEED_TYPES = ("DEED", "DEEDO", "CORRD", "DEED, RC", "DEED, LE", "CONDEED", "DEEDP", "DEED COR")
+CORRECTION_TYPES = ("CORRD", "DEED COR")
+
+# Sale flags. The first group removes a sale from the comparables.
+EXCLUDING = ("nominal", "partial", "multi_lot", "correction", "same_party", "referee", "outlier")
+NOMINAL_MAX = 10_000
+# A sale priced below 40% or above 250% of its building's median $/sf is not a usable comparable.
+OUTLIER_LOW, OUTLIER_HIGH = 0.4, 2.5
+
+_ENTITY = re.compile(r"\b(LLC|L L C|INC|CORP|CORPORATION|TRUST|LP|L P|LLP|COMPANY|PARTNERS|PARTNERSHIP|ASSOCIATES|BANK|HOLDINGS|FUND|REALTY|DEVELOPMENT|OWNER|VENTURES)\b")
+_EXECUTOR = re.compile(r"ESTATE OF|EXECUT|ADMINISTRAT|DECEASED|\bDEC'?D\b")
+_REFEREE = re.compile(r"\bREFEREE\b")
+_NYC_ZIP3 = {"100", "101", "102", "103", "104", "111", "112", "113", "114", "116"}
+
+
+def unit_bbl(block: int | str, lot: int | str) -> str:
+    return f"1{int(block):05d}{int(lot):04d}"
+
+
+def floor_and_line(label: str | None) -> tuple[int | None, str | None]:
+    """'4A' -> (4, 'A'); '525' -> (5, '25'); 'S11C' -> (11, 'C'); 'PH2' -> (None, None)."""
+    if not label:
+        return None, None
+    s = re.sub(r"^(APT|UNIT|#|NO\.?)\s*", "", label.upper().strip()).replace(" ", "")
+    if s.startswith("PH") or s.startswith("TH"):
+        return None, None
+    m = re.fullmatch(r"[A-Z]?(\d{1,2})([A-Z]{1,2})", s)
+    if m:
+        return int(m.group(1)), m.group(2)
+    m = re.fullmatch(r"(\d{1,2})(\d{2})", s)
+    if m and len(s) >= 3:
+        return int(m.group(1)), m.group(2)
+    return None, None
+
+
+def label_from_address(address: str | None) -> str | None:
+    if address and "," in address:
+        return address.rsplit(",", 1)[1].strip() or None
+    return None
+
+
+def _normal(name: str) -> str:
+    return " ".join(re.sub(r"[^A-Z0-9 ]", " ", (name or "").upper()).split())
+
+
+def _surname(name: str) -> str | None:
+    name = (name or "").upper()
+    if _ENTITY.search(name) or "," not in name:
+        return None
+    return name.split(",", 1)[0].strip() or None
+
+
+def is_entity(name: str) -> bool:
+    return bool(_ENTITY.search((name or "").upper()))
+
+
+def grantor_key(name: str) -> str:
+    return hashlib.sha1(_normal(name).encode()).hexdigest()[:16]
+
+
+def party_flags(grantors: list[dict], grantees: list[dict]) -> dict:
+    """Flags for one deed from its parties. Nothing identifying is returned."""
+    g_names = [p.get("name") or "" for p in grantors]
+    e_names = [p.get("name") or "" for p in grantees]
+    same = bool({_normal(n) for n in g_names} & {_normal(n) for n in e_names})
+    g_sur = {s for s in map(_surname, g_names) if s}
+    e_sur = {s for s in map(_surname, e_names) if s}
+    same = same or bool(g_sur & e_sur)
+    outside = None
+    if grantees:
+        p = grantees[0]
+        state = (p.get("state") or "").upper()
+        zip3 = (p.get("zip") or "")[:3]
+        if state or zip3:
+            outside = state not in ("", "NY") or (zip3 != "" and zip3 not in _NYC_ZIP3)
+    return {
+        "grantor_keys": sorted({grantor_key(n) for n in g_names if is_entity(n)}),
+        "executor": any(_EXECUTOR.search(n.upper()) for n in g_names),
+        "referee": any(_REFEREE.search(n.upper()) for n in g_names),
+        "same_party": same,
+        "grantee_outside_nyc": outside,
+    }

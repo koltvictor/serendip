@@ -11,7 +11,7 @@ async function lastRun(job: string) {
 }
 
 export default async function BriefPage() {
-  const [docs, intake, backup, bar] = await Promise.all([
+  const [docs, intake, backup, bar, accuracy] = await Promise.all([
     one<{ total: number; week: number }>(
       `select count(*)::int as total,
               count(*) filter (where received_at > now() - interval '7 days')::int as week
@@ -21,6 +21,11 @@ export default async function BriefPage() {
     lastRun("backup"),
     query<{ key: string; value: number }>(
       "select key, value from settings where key in ('bar_min_profit_usd', 'bar_min_profit_pct')",
+    ),
+    one<{ median_error: number | null; n: number | null; gate: number | null }>(
+      `select (summary->'resale'->>'median_error')::float as median_error,
+              (summary->'resale'->>'n')::int as n, (summary->>'gate')::float as gate
+       from accuracy_runs order by id desc limit 1`,
     ),
   ]);
   const setting = (key: string) => Number(bar.rows.find((r) => r.key === key)?.value ?? 0);
@@ -34,11 +39,13 @@ export default async function BriefPage() {
 
       <div className="mt-8 rounded-xl border border-line bg-panel px-6 py-10 text-center">
         <p className="text-[15px]">Nothing has cleared the bar.</p>
-        <p className="mt-1 text-quiet">Valuation starts in Phase 1. Until then, this page shows the system's health.</p>
+        <p className="mt-1 text-quiet">
+          Listings start arriving in Phase 2. Until then, the engine values units from city records.
+        </p>
       </div>
 
       <h2 className="mt-12 mb-3 text-[13px] text-quiet">System</h2>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
         <Stat label="Documents archived" value={String(docs?.total ?? 0)} note={`${docs?.week ?? 0} in the last 7 days`} />
         <Stat
           label="Last intake"
@@ -58,6 +65,17 @@ export default async function BriefPage() {
           }
           bad={backup?.status === "error"}
         />
+        <a href="/accuracy" className="block transition hover:opacity-80">
+          <Stat
+            label="Valuation error"
+            value={accuracy?.median_error != null ? `${(accuracy.median_error * 100).toFixed(1)}%` : "—"}
+            note={
+              accuracy?.median_error != null
+                ? `${accuracy.n} resales · target ${Math.round((accuracy.gate ?? 0.07) * 100)}%`
+                : "Runs after the city records load"
+            }
+          />
+        </a>
       </div>
     </div>
   );

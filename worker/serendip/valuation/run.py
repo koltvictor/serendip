@@ -38,8 +38,8 @@ def load_sales(conn) -> list[Sale]:
         join units u on u.bbl = s.bbl
         join buildings b on b.id = u.building_id
         where not s.excluded and s.price > 0 and u.sqft > 0
-          and not exists (select 1 from flags f where f.sale_id = s.id and f.closed_at is null
-                          and f.reason = any(%s))
+          and not exists (select 1 from flags f where f.subject_kind = 'sale' and f.subject_id = s.id::text
+                          and f.closed_at is null and f.reason = any(%s))
         """,
         (list(EXCLUDING_FLAGS),),
     ).fetchall()
@@ -77,15 +77,21 @@ def _quantile(values: list[float], q: float) -> float | None:
     return values[min(len(values) - 1, int(q * len(values)))] if values else None
 
 
+LEVELS = {"comps": ("high", "medium", "low"), "rough": ("rough", "rough_few")}
+
+
 def range_widths(resale: list[dict]) -> dict[str, float]:
-    """Half-width of the range, in log terms, per confidence level: RANGE_COVERAGE of past resales fell inside."""
+    """Half-width of the range, in log terms, per confidence level: RANGE_COVERAGE of past resales fell inside.
+    A level with too few resales to calibrate on its own borrows its method's overall width."""
     miss = lambda rows: [abs(math.log1p(r["error"])) for r in rows]  # noqa: E731
     up = lambda x: math.ceil(x * 10_000) / 10_000  # round up, so the share inside never drops below the target  # noqa: E731
-    overall = _quantile(miss(resale), RANGE_COVERAGE) or 0.15
     widths = {}
-    for level in ("high", "medium", "low"):
-        rows = [r for r in resale if r["confidence"] == level]
-        widths[level] = up(_quantile(miss(rows), RANGE_COVERAGE)) if len(rows) >= 30 else up(overall)
+    for method, levels in LEVELS.items():
+        pool = [r for r in resale if r.get("method", "comps") == method]
+        overall = _quantile(miss(pool), RANGE_COVERAGE) or _quantile(miss(resale), RANGE_COVERAGE) or 0.15
+        for level in levels:
+            rows = [r for r in pool if r["confidence"] == level]
+            widths[level] = up(_quantile(miss(rows), RANGE_COVERAGE)) if len(rows) >= 30 else up(overall)
     return widths
 
 
@@ -98,7 +104,7 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
                                "size_coef": size_coef, "fit_n": n_fit, "from": BACKTEST_FROM.isoformat()})),
     ).fetchone()["id"]
 
-    scored, unscored = [], collections.Counter()
+    scored, unscored, unscored_comps = [], collections.Counter(), collections.Counter()
     rows = []
     for s in sales:
         if s.sale_date < BACKTEST_FROM:
@@ -106,20 +112,22 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
         kind = "developer" if s.developer else "resale"
         as_of = s.sale_date - timedelta(days=lag_days)
         t = Target(s.bbl, s.building_id, s.neighborhood, s.sqft, s.floor, s.line, s.market_value, before=s.sale_date)
-        p = valuer.predict(t, as_of)
+        p = valuer.estimate(t, as_of)
         if p is None:
             unscored[kind] += 1
             continue
+        if p["method"] == "rough":
+            unscored_comps[kind] += 1
         error = p["predicted_price"] / s.price - 1
-        segment = {"kind": kind, "neighborhood": s.neighborhood, "era": _era(s.year_built),
+        segment = {"kind": kind, "method": p["method"], "neighborhood": s.neighborhood, "era": _era(s.year_built),
                    "confidence": p["confidence"], "comp_age": _age_bucket(p["median_comp_age_days"])}
         scored.append({"error": error, **segment})
         rows.append((s, as_of, p, error, segment))
 
-    resale = [r for r in scored if r["kind"] == "resale"]
-    widths = range_widths(resale)
+    all_resale = [r for r in scored if r["kind"] == "resale"]
+    widths = range_widths(all_resale)
     rows = [
-        (run_id, s.bbl, s.id, as_of, p["predicted_price"], p["predicted_psf"],
+        (run_id, s.bbl, p["method"], s.id, as_of, p["predicted_price"], p["predicted_psf"],
          round(p["predicted_price"] * math.exp(-widths[p["confidence"]])),
          round(p["predicted_price"] * math.exp(widths[p["confidence"]])),
          p["n_comps"], p["median_comp_age_days"], p["dispersion"], p["confidence"],
@@ -129,14 +137,17 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
 
     conn.cursor().executemany(
         """
-        insert into predictions (kind, model_version, run_id, bbl, sale_id, as_of, predicted_price, predicted_psf,
-          low_price, high_price, n_comps, median_comp_age_days, dispersion, confidence, comps, actual_price,
-          error_pct, segment)
-        values ('backtest', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        insert into predictions (kind, model_version, run_id, subject_kind, subject_id, method, sale_id, as_of,
+          predicted_price, predicted_psf, low_price, high_price, n_comps, median_comp_age_days, dispersion,
+          confidence, comps, actual_price, error_pct, segment)
+        values ('backtest', %s, %s, 'unit', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         [(MODEL_VERSION, *r) for r in rows],
     )
 
+    # The headline and the gate stay on same-building estimates; rough ones are graded beside them.
+    resale = [r for r in all_resale if r["method"] == "comps"]
+    rough = [r for r in all_resale if r["method"] == "rough"]
     by = lambda key, pool: {  # noqa: E731
         value: summarise([r for r in pool if r[key] == value])
         for value in sorted({r[key] for r in pool})
@@ -144,8 +155,13 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
     total = {k: sum(1 for s in sales if s.sale_date >= BACKTEST_FROM and (s.developer == (k == "developer"))) for k in ("resale", "developer")}
     summary = {
         "resale": summarise(resale),
-        "developer": summarise([r for r in scored if r["kind"] == "developer"]),
-        "coverage": {k: round((total[k] - unscored[k]) / total[k], 3) if total[k] else None for k in total},
+        "developer": summarise([r for r in scored if r["kind"] == "developer" and r["method"] == "comps"]),
+        "rough": summarise(rough),
+        "rough_by_neighborhood": by("neighborhood", rough),
+        "rough_by_confidence": by("confidence", rough),
+        "coverage": {k: round((total[k] - unscored[k] - unscored_comps[k]) / total[k], 3) if total[k] else None
+                     for k in total},
+        "coverage_with_rough": {k: round((total[k] - unscored[k]) / total[k], 3) if total[k] else None for k in total},
         "by_neighborhood": by("neighborhood", resale),
         "by_era": by("era", resale),
         "by_confidence": by("confidence", resale),
@@ -159,7 +175,8 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
     conn.execute("update accuracy_runs set summary = %s, gate_pass = %s where id = %s", (Jsonb(summary), gate_pass, run_id))
     conn.execute("delete from predictions where kind = 'backtest' and run_id <> %s", (run_id,))
     conn.commit()
-    return {"run_id": run_id, "resale": summary["resale"], "coverage": summary["coverage"], "gate_pass": gate_pass,
+    return {"run_id": run_id, "resale": summary["resale"], "rough": summary["rough"], "coverage": summary["coverage"],
+            "coverage_with_rough": summary["coverage_with_rough"], "gate_pass": gate_pass,
             "range_half_width": widths}
 
 
@@ -177,24 +194,24 @@ def value_today(conn, sales: list[Sale], params: Params, widths: dict[str, float
     ).fetchall()
     rows = []
     for u in units:
-        p = valuer.predict(Target(**u), today)
+        p = valuer.estimate(Target(**u), today)
         if p:
             w = widths[p["confidence"]]
-            rows.append((MODEL_VERSION, u["bbl"], today, p["predicted_price"], p["predicted_psf"],
+            rows.append((MODEL_VERSION, u["bbl"], p["method"], today, p["predicted_price"], p["predicted_psf"],
                          round(p["predicted_price"] * math.exp(-w)), round(p["predicted_price"] * math.exp(w)),
                          p["n_comps"], p["median_comp_age_days"], p["dispersion"],
                          p["confidence"], Jsonb(p["comps"])))
     conn.execute("delete from predictions where kind = 'live'")
     conn.cursor().executemany(
         """
-        insert into predictions (kind, model_version, bbl, as_of, predicted_price, predicted_psf, low_price,
-          high_price, n_comps, median_comp_age_days, dispersion, confidence, comps)
-        values ('live', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        insert into predictions (kind, model_version, subject_kind, subject_id, method, as_of, predicted_price,
+          predicted_psf, low_price, high_price, n_comps, median_comp_age_days, dispersion, confidence, comps)
+        values ('live', %s, 'unit', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         rows,
     )
     conn.commit()
-    return {"units": len(units), "valued": len(rows)}
+    return {"units": len(units), "valued": len(rows), "rough": sum(1 for r in rows if r[2] == "rough")}
 
 
 def run(database_url: str) -> dict:

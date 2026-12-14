@@ -41,3 +41,43 @@ def test_range_widths_cover_eighty_percent_per_level():
     inside = sum(abs(math.log1p(r["error"])) <= w["high"] for r in rows if r["confidence"] == "high")
     assert inside / 41 >= 0.8
     assert w["low"] > 0 and w["medium"] == w["low"]  # both fall back to the overall width
+
+
+def _neighborhood(n=200, building_id=2):
+    """Plenty of sales in other SoHo buildings, so the neighborhood index and typical level exist."""
+    out = []
+    for i in range(n):
+        d = date(2021 + i % 5, 1 + i % 12, 1 + i % 27)
+        out.append(Sale(id=1000 + i, bbl=f"n{i}", building_id=building_id + i % 4, neighborhood="SoHo", sale_date=d,
+                        known_date=d, price=2_000_000, sqft=1000, floor=5, line="A", market_value=None, flags=[]))
+    return out
+
+
+def test_rough_estimate_needs_the_buildings_own_sales():
+    v = Valuer(_neighborhood())
+    v.fit(date(2026, 1, 1))
+    assert v.predict_rough(Target("x", 1, "SoHo", 1000, 5, "A", None), date(2026, 1, 1)) is None
+
+
+def test_rough_estimate_from_two_own_sales_leans_on_them():
+    sales = _neighborhood() + [_sale(1, date(2022, 6, 1), 3_000_000), _sale(2, date(2023, 6, 1), 3_000_000)]
+    v = Valuer(sales)
+    v.fit(date(2026, 1, 1))
+    t = Target("x", 1, "SoHo", 1000, 5, "A", None)
+    assert v.predict(t, date(2026, 1, 1)) is None  # too few recent sales for a same-building estimate
+    p = v.estimate(t, date(2026, 1, 1))
+    assert p["method"] == "rough" and p["confidence"] == "rough_few" and p["n_comps"] == 2
+    assert 2_600_000 < p["predicted_price"] < 3_100_000  # mostly the building's own level, a little toward SoHo's
+    assert p["comps"][-1]["sale_id"] is None  # the neighborhood's share is shown as its own line
+
+
+def test_rough_estimate_unaffected_by_a_missing_floor():
+    sales = _neighborhood() + [_sale(1, date(2023, 6, 1), 3_000_000, floor=None), _sale(2, date(2024, 6, 1), 3_000_000, floor=None)]
+    v = Valuer(sales)
+    v.floor_coef, v.size_coef = 0.02, 0.0
+    typical = v.predict_rough(Target("x", 1, "SoHo", 1000, 5, "A", None), date(2026, 1, 1))  # SoHo's typical floor
+    unknown = v.predict_rough(Target("x", 1, "SoHo", 1000, None, "A", None), date(2026, 1, 1))
+    higher = v.predict_rough(Target("x", 1, "SoHo", 1000, 9, "A", None), date(2026, 1, 1))
+    assert typical and unknown and abs(typical["predicted_price"] / unknown["predicted_price"] - 1) < 0.001
+    # The building's own floorless sales don't move with the floor; only the small neighborhood share does.
+    assert 1.0 < higher["predicted_price"] / typical["predicted_price"] < 1.02

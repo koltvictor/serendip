@@ -12,6 +12,9 @@ type Summary = {
   resale: Metric;
   developer: Metric;
   coverage: { resale: number | null; developer: number | null };
+  coverage_with_rough?: { resale: number | null; developer: number | null };
+  rough?: Metric;
+  rough_by_neighborhood?: Record<string, Metric>;
   by_neighborhood: Record<string, Metric>;
   by_era: Record<string, Metric>;
   by_confidence: Record<string, Metric>;
@@ -53,12 +56,13 @@ export default async function AccuracyPage() {
     ),
     one<{ value: number }>("select value from settings where key = 'list_a_error_multiple'"),
     query<Flag>(
-      `select f.id::text, f.kind, f.reason, f.bbl, f.value_usd, f.estimate_usd, f.note, f.created_by, f.created_at,
+      `select f.id::text, f.subject_kind as kind, f.reason, f.asset_id as bbl, f.value_usd, f.estimate_usd, f.note,
+              f.created_by, f.created_at,
               u.unit_label, b.address, s.sale_date, s.price as sale_price, p.predicted_price as estimate_now
        from flags f
-       join units u on u.bbl = f.bbl join buildings b on b.id = u.building_id
-       left join sales s on s.id = f.sale_id
-       left join predictions p on p.bbl = f.bbl and p.kind = 'live'
+       join units u on f.asset_kind = 'unit' and u.bbl = f.asset_id join buildings b on b.id = u.building_id
+       left join sales s on f.subject_kind = 'sale' and s.id::text = f.subject_id
+       left join predictions p on p.subject_kind = 'unit' and p.subject_id = f.asset_id and p.kind = 'live'
        where f.closed_at is null
        order by f.created_at desc`,
     ),
@@ -78,7 +82,9 @@ export default async function AccuracyPage() {
   }
   const s = run.summary;
   const miss = s.resale.median_error ?? 0;
-  const bar = miss * Number(multiple?.value ?? 1.5);
+  const times = Number(multiple?.value ?? 1.5);
+  const bar = miss * times;
+  const roughMiss = s.rough?.median_error ?? null;
   const inside = Math.round((s.range?.coverage ?? 0.8) * 10);
   const widths = s.range?.half_width;
 
@@ -86,7 +92,7 @@ export default async function AccuracyPage() {
     <div>
       <PageHeader
         title="Accuracy"
-        lead={`How close the estimates come to real sale prices. We tested them on ${s.resale.n.toLocaleString("en-US")} resales since ${s.from.slice(0, 4)}, each estimated using only what was public ${Math.round(s.lag_days / 30)} months before it closed.`}
+        lead={`How close the estimates come to real sale prices. We tested them on ${s.resale.n.toLocaleString("en-US")} resales since ${s.from.slice(0, 4)}, each estimated using only what was public ${Math.round(s.lag_days / 30)} months before it closed. The figures below are for estimates from a building's own recent sales; rough estimates are graded separately further down.`}
       />
 
       <section className="mt-7 rounded-md border border-mortar bg-panel px-5 py-6 sm:px-7">
@@ -119,7 +125,13 @@ export default async function AccuracyPage() {
         items={[
           { label: "Within 10%", value: pct(s.resale.within_10, 0), note: `Within 5%: ${pct(s.resale.within_5, 0)}` },
           { label: "Leans", value: leans(s.resale.bias), note: "On a typical sale" },
-          { label: "Has an estimate", value: pct(s.coverage.resale, 0), note: "Of resales tested" },
+          {
+            label: "Has an estimate",
+            value: pct(s.coverage.resale, 0),
+            note: s.coverage_with_rough?.resale
+              ? `${pct(s.coverage_with_rough.resale, 0)} with rough estimates`
+              : "Of resales tested",
+          },
           {
             label: "Likely range holds",
             value: `${inside} in 10`,
@@ -131,15 +143,43 @@ export default async function AccuracyPage() {
       <Section title="What this means for deals">
         <p className="max-w-[68ch]">
           A listing has to be at least <strong className="font-[620]">{pct(bar)}</strong> below its estimate before it
-          counts as cheap. That&apos;s {Number(multiple?.value ?? 1.5)} times the typical miss, so an estimating error
-          alone can&apos;t put a unit on the list. Every point of accuracy gained lowers that bar and lets more real
-          deals through.
+          counts as cheap. That&apos;s {times} times the typical miss, so an estimating error alone can&apos;t put a
+          unit on the list. Every point of accuracy gained lowers that bar and lets more real deals through.
         </p>
+        {roughMiss != null && (
+          <p className="mt-3 max-w-[68ch]">
+            In buildings that rarely sell, the estimate is rough, so the bar is higher: at least{" "}
+            <strong className="font-[620]">{pct(roughMiss * times)}</strong> below.
+          </p>
+        )}
       </Section>
 
       {flagSection}
 
+      {s.rough && s.rough.n > 0 && (
+        <Section
+          title="Rough estimates, for buildings that rarely sell"
+          note="When a building has had fewer than three sales in three years, its estimate comes from its own sales over ten years, pulled slightly toward the neighborhood's typical level. A building with no sales in ten years gets no estimate: we tested using similar buildings instead, and it was no better than guessing."
+        >
+          <Facts
+            items={[
+              { label: "Typical miss", value: pct(s.rough.median_error), note: `${s.rough.n.toLocaleString("en-US")} resales tested` },
+              { label: "Within 10%", value: pct(s.rough.within_10, 0), note: `Within 5%: ${pct(s.rough.within_5, 0)}` },
+              { label: "Leans", value: leans(s.rough.bias), note: "On a typical sale" },
+              {
+                label: "Likely range holds",
+                value: `${inside} in 10`,
+                note: widths?.rough ? `About ±${Math.round(widths.rough * 100)}%` : "Of past sales",
+              },
+            ]}
+          />
+        </Section>
+      )}
+
       <Breakdown title="By neighborhood" rows={s.by_neighborhood} />
+      {s.rough_by_neighborhood && Object.keys(s.rough_by_neighborhood).length > 0 && (
+        <Breakdown title="Rough estimates by neighborhood" rows={s.rough_by_neighborhood} />
+      )}
       <Breakdown title="By building age" rows={s.by_era} label={(k) => ERA[k] ?? k} />
       <Breakdown
         title="By confidence"

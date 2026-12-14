@@ -28,7 +28,7 @@ from .parse import (
     UNIT_CLASSES,
     floor_and_line,
     label_from_address,
-    distinct_addresses,
+    clean_addresses,
     party_flags,
     scope_where,
     street_address,
@@ -256,9 +256,9 @@ def run(database_url: str) -> dict:
         building_ids: dict[str, int] = {}
         for condo, us in by_condo.items():
             nb = NEIGHBORHOODS[blocks[us[0]["block"]]]
-            primary = _mode(u["address"] for u in us)
-            addresses = distinct_addresses(
-                [primary, *(u["address"] for u in us), *(a for u in us for a in sorted(sale_addresses.get(u["bbl"], ())))]
+            primary, addresses = clean_addresses(
+                _mode(u["address"] for u in us),
+                [*(u["address"] for u in us), *(a for u in us for a in sorted(sale_addresses.get(u["bbl"], ())))],
             )
             billing = billing_lots.get(condo, {})
             row = conn.execute(

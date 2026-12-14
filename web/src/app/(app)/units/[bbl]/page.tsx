@@ -19,6 +19,7 @@ type Unit = {
   neighborhood: string;
 };
 type Estimate = {
+  method: string;
   predicted_price: string;
   predicted_psf: string;
   low_price: string;
@@ -26,7 +27,7 @@ type Estimate = {
   confidence: string;
   n_comps: number;
   median_comp_age_days: number;
-  comps: { sale_id: number; weight: number; adjusted_psf: number }[];
+  comps: { sale_id: number | null; weight: number; adjusted_psf: number }[];
   as_of: Date;
 };
 type Comp = { id: string; bbl: string; sale_date: Date; price: string; unit_label: string | null; sqft: number | null; floor: number | null };
@@ -58,28 +59,32 @@ export default async function UnitPage({
   if (!u) notFound();
   const [estimate, own, flags, coverage] = await Promise.all([
     one<Estimate>(
-      `select predicted_price, predicted_psf, low_price, high_price, confidence, n_comps, median_comp_age_days, comps, as_of
-       from predictions where kind = 'live' and bbl = $1`,
+      `select method, predicted_price, predicted_psf, low_price, high_price, confidence, n_comps, median_comp_age_days, comps, as_of
+       from predictions where kind = 'live' and subject_kind = 'unit' and subject_id = $1`,
       [bbl],
     ),
     query<OwnSale>(
       `select s.id::text, s.sale_date, s.price, s.flags, s.excluded,
               (select json_agg(json_build_object('reason', f.reason, 'by', f.created_by))
-                 from flags f where f.sale_id = s.id and f.closed_at is null) as user_flags
+                 from flags f where f.subject_kind = 'sale' and f.subject_id = s.id::text and f.closed_at is null) as user_flags
        from sales s where s.bbl = $1 order by s.sale_date desc`,
       [bbl],
     ),
     query<Flag>(
-      `select f.id::text, f.kind, f.reason, f.value_usd, f.note, f.estimate_usd, f.created_by, f.created_at, s.sale_date
-       from flags f left join sales s on s.id = f.sale_id
-       where f.bbl = $1 and f.closed_at is null order by f.created_at desc`,
+      `select f.id::text, f.subject_kind as kind, f.reason, f.value_usd, f.note, f.estimate_usd, f.created_by, f.created_at,
+              s.sale_date
+       from flags f left join sales s on f.subject_kind = 'sale' and s.id::text = f.subject_id
+       where f.asset_kind = 'unit' and f.asset_id = $1 and f.closed_at is null order by f.created_at desc`,
       [bbl],
     ),
-    one<{ coverage: number | null }>(
-      "select (summary->'range'->>'coverage')::float as coverage from accuracy_runs order by id desc limit 1",
+    one<{ coverage: number | null; comps_miss: number | null; rough_miss: number | null }>(
+      `select (summary->'range'->>'coverage')::float as coverage,
+              (summary->'resale'->>'median_error')::float as comps_miss,
+              (summary->'rough'->>'median_error')::float as rough_miss
+       from accuracy_runs order by id desc limit 1`,
     ),
   ]);
-  const compIds = (estimate?.comps ?? []).map((c) => c.sale_id);
+  const compIds = (estimate?.comps ?? []).map((c) => c.sale_id).filter((id): id is number => id != null);
   const comps = compIds.length
     ? await query<Comp>(
         `select s.id::text, s.bbl, s.sale_date, s.price, cu.unit_label, cu.sqft::float as sqft, cu.floor
@@ -91,6 +96,8 @@ export default async function UnitPage({
   const totalWeight = (estimate?.comps ?? []).reduce((a, c) => a + c.weight, 0);
   const building = titleCase(u.address);
   const inside = Math.round((coverage?.coverage ?? 0.8) * 10);
+  const typicalMiss = estimate?.method === "rough" ? coverage?.rough_miss : coverage?.comps_miss;
+  const rough = estimate?.method === "rough";
 
   return (
     <div>
@@ -120,7 +127,7 @@ export default async function UnitPage({
 
       <section className="mt-8 rounded-md border border-mortar bg-panel px-5 py-6 sm:px-7">
         {estimate ? (
-          <EstimateBlock e={estimate} inside={inside} />
+          <EstimateBlock e={estimate} inside={inside} typicalMiss={typicalMiss ?? null} />
         ) : (
           <div>
             <p className="text-[16px] font-[560]">No estimate for this unit</p>
@@ -135,7 +142,11 @@ export default async function UnitPage({
       {estimate && (
         <Section
           title="Based on these sales"
-          note="Each sale is adjusted for floor, size and how the neighborhood's prices have moved since it closed. Recent sales of similar size count most, and sales of this same unit or line count extra."
+          note={
+            rough
+              ? "This building rarely sells, so each of its sales over the last ten years is adjusted for floor, size and how the neighborhood's prices have moved, then averaged with recent ones counting most. The last line is the neighborhood's typical level, adjusted to this unit; it carries a small share."
+              : "Each sale is adjusted for floor, size and how the neighborhood's prices have moved since it closed. Recent sales of similar size count most, and sales of this same unit or line count extra."
+          }
         >
           <TablePanel minWidth={720} phoneMinWidth={420}>
             <table className="data">
@@ -152,6 +163,18 @@ export default async function UnitPage({
               </thead>
               <tbody>
                 {estimate.comps.map((c) => {
+                  if (c.sale_id == null) {
+                    return (
+                      <tr key="neighborhood" className="text-slate">
+                        <td colSpan={2}>Neighborhood&apos;s typical level</td>
+                        <td className="r wide">—</td>
+                        <td className="r">—</td>
+                        <td className="r wide">—</td>
+                        <td className="r font-medium text-ink">{usd(c.adjusted_psf)}</td>
+                        <td className="r">{totalWeight ? `${Math.round((c.weight / totalWeight) * 100)}%` : "—"}</td>
+                      </tr>
+                    );
+                  }
                   const s = compById.get(c.sale_id);
                   if (!s) return null;
                   return (
@@ -174,10 +197,10 @@ export default async function UnitPage({
               </tbody>
             </table>
           </TablePanel>
-          {estimate.n_comps > estimate.comps.length && (
+          {estimate.n_comps > estimate.comps.filter((c) => c.sale_id != null).length && (
             <p className="mt-2 text-[12.5px] text-slate">
-              The {estimate.comps.length} sales that count most are shown, out of {estimate.n_comps} used. Shares are of
-              those shown.
+              The {estimate.comps.filter((c) => c.sale_id != null).length} sales that count most are shown, out of{" "}
+              {estimate.n_comps} used. Shares are of those shown.
             </p>
           )}
         </Section>
@@ -320,12 +343,13 @@ export default async function UnitPage({
   );
 }
 
-function EstimateBlock({ e, inside }: { e: Estimate; inside: number }) {
+function EstimateBlock({ e, inside, typicalMiss }: { e: Estimate; inside: number; typicalMiss: number | null }) {
   const conf = CONFIDENCE[e.confidence];
+  const rough = e.method === "rough";
   return (
     <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] md:gap-10">
       <div>
-        <p className="text-[13.5px] text-slate">Estimated value today</p>
+        <p className="text-[13.5px] text-slate">{rough ? "Rough estimate today" : "Estimated value today"}</p>
         <p className="mt-1 text-[44px] font-[640] leading-none tracking-[-0.03em]">{usdShort(e.predicted_price)}</p>
         <p className="mt-2 text-slate">{usd(e.predicted_psf)} per sq ft</p>
       </div>
@@ -338,7 +362,9 @@ function EstimateBlock({ e, inside }: { e: Estimate; inside: number }) {
         <p className="mt-2 text-[14px]">
           {conf?.label ?? e.confidence}.{" "}
           <span className="text-slate">
-            {conf?.explain} Based on {e.n_comps} sales in the building over the last five years.
+            {conf?.explain} Based on {e.n_comps} {e.n_comps === 1 ? "sale" : "sales"} in the building over the last{" "}
+            {rough ? "ten" : "five"} years.
+            {typicalMiss != null && ` Estimates made this way typically miss by ${(typicalMiss * 100).toFixed(1)}%.`}
           </span>
         </p>
       </div>

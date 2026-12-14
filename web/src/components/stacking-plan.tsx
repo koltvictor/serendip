@@ -10,6 +10,7 @@ export type PlanUnit = {
   sqft: number | null;
   predicted_price: string | null;
   predicted_psf: string | null;
+  method?: string | null;
   open_flags: number;
 };
 
@@ -78,7 +79,7 @@ export function StackingPlan({ units }: { units: PlanUnit[] }) {
                       >
                         <span className="block text-[11.5px] text-slate">{u.unit_label}</span>
                         <span className={`block font-[560] ${psf > 0 ? "" : "text-faint"}`}>
-                          {psf > 0 ? usd(psf) : "—"}
+                          {psf > 0 ? `${u.method === "rough" ? "~" : ""}${usd(psf)}` : "—"}
                         </span>
                       </Link>
                     </td>
@@ -91,7 +92,7 @@ export function StackingPlan({ units }: { units: PlanUnit[] }) {
       </div>
       <p className="mt-2 text-[12.5px] text-slate">
         Each cell is a unit&apos;s estimated $ per sq ft. Darker means pricier than the building&apos;s typical{" "}
-        {median ? usd(median) : ""}. A dashed outline means someone flagged it.
+        {median ? usd(median) : ""}. A ~ marks a rough estimate. A dashed outline means someone flagged it.
         {unplaced.length > 0 && ` ${unplaced.length} units with unusual numbers are in the list below.`}
       </p>
     </div>

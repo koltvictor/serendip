@@ -56,10 +56,25 @@ def test_street_address_drops_the_unit():
     assert street_address(None) is None and street_address(" , 4B") is None
 
 
-def test_distinct_addresses_collapses_spellings():
-    from serendip.city.parse import address_key, distinct_addresses
+def test_clean_addresses_collapses_spellings_and_truncations():
+    from serendip.city.parse import address_key, clean_addresses
 
     assert address_key("37 East 12th Street") == address_key("37 EAST 12 STREET") == "37EAST12ST"
-    assert distinct_addresses(["10 SULLIVAN STREET", "10 SULLIVAN ST", None, "105 NASSAU STREET"]) == [
-        "10 SULLIVAN STREET", "105 NASSAU STREET"]
-    assert distinct_addresses(["10 SULLIVAN ST", "10 SULLIVAN STREET"]) == ["10 SULLIVAN STREET"]
+    assert address_key("125 GREENWICH STREE") == address_key("125 Greenwich St.") == "125GREENWICHST"
+    assert address_key("160 W 12TH STREET") == address_key("160 WEST 12 STREE") == "160WEST12ST"
+    assert address_key("18-20 PINE STREET") == "18-20PINEST"
+    main, aka = clean_addresses("155 WEST 11 STREET", [
+        "155 WEST 11TH STREET", "155 W 11TH STREET", "141 W 11", "141 WEST 11TH STREET", "160 WEST 12TH STREE"])
+    assert main == "155 WEST 11TH STREET"
+    assert aka == ["155 WEST 11TH STREET", "141 WEST 11TH STREET", "160 WEST 12TH STREET"]
+    main, aka = clean_addresses("88 GREENWICH STRET", ["88 GREENWICH STREET", "13-21 RECTOR STREET"])
+    assert main == "88 GREENWICH STREET" and aka == ["88 GREENWICH STREET", "13-21 RECTOR STREET"]
+
+
+def test_tidy_spelling_repairs_truncations_but_keeps_saint():
+    from serendip.city.parse import tidy_spelling
+
+    assert tidy_spelling("160 W 12TH STREE") == "160 WEST 12TH STREET"
+    assert tidy_spelling("88 GREENWICH STRET") == "88 GREENWICH STREET"
+    assert tidy_spelling("41 7 AV SOUTH") == "41 7 AV SOUTH"  # type not last: left alone
+    assert tidy_spelling("10 ST LUKES PL") == "10 ST LUKES PLACE"

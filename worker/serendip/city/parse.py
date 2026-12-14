@@ -44,25 +44,63 @@ def street_address(address: str | None) -> str | None:
     return street.upper() or None
 
 
+# DOF truncates and misspells street types in sales records ("GREENWICH STREE", "GREENWICH STRET").
+_TYPES = (
+    (r"\b(STREET|STREE|STRE|STRET|STRT|STR|ST)\b", "ST"),
+    (r"\b(AVENUE|AVENU|AVEN|AVE|AV)\b", "AVE"),
+    (r"\b(PLACE|PL)\b", "PL"),
+    (r"\b(BOULEVARD|BLVD)\b", "BLVD"),
+)
+_DIRECTIONS = ((r"\bW\b", "WEST"), (r"\bE\b", "EAST"), (r"\bN\b", "NORTH"), (r"\bS\b", "SOUTH"))
+
+
 def address_key(address: str | None) -> str:
-    """Same rule as the database's address_key(): "140 West St" and "140 WEST STREET" -> "140WESTST"."""
+    """Same rule as the database's address_key(): "140 W 11th St", "140 WEST 11 STREE" -> "140WEST11ST".
+    House-number ranges keep their hyphen: "18-20 PINE STREET" -> "18-20PINEST"."""
     a = (address or "").upper()
     a = re.sub(r"(\d+)(ST|ND|RD|TH)\b", r"\1", a)
-    a = re.sub(r"\bSTREET\b", "ST", a)
-    a = re.sub(r"\bAVENUE\b", "AVE", a)
-    return re.sub(r"[^A-Z0-9]", "", a)
+    a = re.sub(r"[^A-Z0-9-]", " ", a)
+    for pattern, repl in _DIRECTIONS + _TYPES:
+        a = re.sub(pattern, repl, a)
+    return re.sub(r"[^A-Z0-9-]", "", a)
 
 
-def distinct_addresses(addresses) -> list[str]:
-    """One spelling per address, first seen wins, except that the fuller spelling replaces an abbreviation."""
+_FULL_TYPE = {"STREE": "STREET", "STRE": "STREET", "STRET": "STREET", "STRT": "STREET", "STR": "STREET",
+              "ST": "STREET", "AVENU": "AVENUE", "AVEN": "AVENUE", "AVE": "AVENUE", "AV": "AVENUE", "PL": "PLACE"}
+_FULL_DIRECTION = {"W": "WEST", "E": "EAST", "N": "NORTH", "S": "SOUTH"}
+
+
+def tidy_spelling(address: str) -> str:
+    """Repair DOF's truncations for display: "160 W 12TH STREE" -> "160 WEST 12TH STREET".
+    Only the last word is read as a street type, so "ST LUKES PLACE" keeps its Saint."""
+    words = address.upper().replace(".", " ").split()
+    if len(words) >= 3 and words[1] in _FULL_DIRECTION:
+        words[1] = _FULL_DIRECTION[words[1]]
+    if len(words) >= 2 and words[-1] in _FULL_TYPE:
+        words[-1] = _FULL_TYPE[words[-1]]
+    return " ".join(words)
+
+
+def clean_addresses(primary: str | None, others) -> tuple[str | None, list[str]]:
+    """The building's main address and every other one, one spelling each.
+
+    Spellings of the same address collapse to the longest (the least truncated); an address whose key
+    is the start of another's ("141 W 11" vs "141 WEST 11TH STREET") is a truncation and is dropped.
+    The main address keeps its place but takes the cleanest spelling."""
     chosen: dict[str, str] = {}
-    for a in addresses:
+    for a in [primary, *others]:
         if not a:
             continue
+        a = tidy_spelling(a)
         k = address_key(a)
         if k and (k not in chosen or len(a) > len(chosen[k])):
             chosen[k] = a
-    return list(chosen.values())
+    keys = [k for k in chosen if not any(o != k and o.startswith(k) for o in chosen)]
+    if not keys:
+        return primary, []
+    pk = address_key(tidy_spelling(primary)) if primary else keys[0]
+    main_key = pk if pk in keys else next((k for k in keys if k.startswith(pk)), keys[0])
+    return chosen[main_key], [chosen[k] for k in keys]
 
 
 def scope_where() -> str:

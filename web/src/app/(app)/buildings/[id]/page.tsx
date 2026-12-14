@@ -50,7 +50,7 @@ export default async function BuildingPage({
     query<Sale>(
       `select s.id::text, s.bbl, s.sale_date, u.unit_label, u.sqft::float as sqft, s.price, s.flags, s.excluded,
               (select json_agg(json_build_object('reason', f.reason, 'by', f.created_by))
-                 from flags f where f.sale_id = s.id and f.closed_at is null) as user_flags
+                 from flags f where f.subject_kind = 'sale' and f.subject_id = s.id::text and f.closed_at is null) as user_flags
        from sales s join units u on u.bbl = s.bbl
        where u.building_id = $1 and s.sale_date > current_date - interval '10 years'
        order by s.sale_date desc`,
@@ -58,9 +58,9 @@ export default async function BuildingPage({
     ),
     query<Unit>(
       `select u.bbl, u.unit_label, u.floor, u.line, u.sqft::float as sqft,
-              p.predicted_price, p.predicted_psf, p.low_price, p.high_price, p.confidence,
-              (select count(*)::int from flags f where f.bbl = u.bbl and f.kind = 'unit' and f.closed_at is null) as open_flags
-       from units u left join predictions p on p.bbl = u.bbl and p.kind = 'live'
+              p.predicted_price, p.predicted_psf, p.low_price, p.high_price, p.confidence, p.method,
+              (select count(*)::int from flags f where f.subject_kind = 'unit' and f.subject_id = u.bbl and f.closed_at is null) as open_flags
+       from units u left join predictions p on p.subject_id = u.bbl and p.subject_kind = 'unit' and p.kind = 'live'
        where u.building_id = $1
        order by u.floor nulls last, u.line nulls last, u.unit_label`,
       [id],
@@ -81,6 +81,7 @@ export default async function BuildingPage({
   const recent = sales.rows.filter((s) => new Date(s.sale_date) >= cutoff);
   const older = sales.rows.filter((s) => new Date(s.sale_date) < cutoff);
   const hasPlan = planShape(units.rows) != null;
+  const roughCount = valued.filter((u) => u.method === "rough").length;
 
   return (
     <div>
@@ -100,7 +101,13 @@ export default async function BuildingPage({
           { label: "Neighborhood", value: b.neighborhood },
           { label: "Built", value: b.year_built ?? "Unknown" },
           { label: "Floors", value: b.stories ? Math.round(Number(b.stories)) : "—" },
-          { label: "Units", value: int(b.residential_units), note: `${int(valued.length)} with an estimate` },
+          {
+            label: "Units",
+            value: int(b.residential_units),
+            note: roughCount
+              ? `${int(valued.length)} with an estimate, ${int(roughCount)} rough`
+              : `${int(valued.length)} with an estimate`,
+          },
           {
             label: "Typical $/sq ft",
             value: stats?.median_psf ? usd(stats.median_psf) : "—",
@@ -124,12 +131,16 @@ export default async function BuildingPage({
 
       <Section
         title="Estimated value today"
-        note="What each unit would likely sell for now, worked out from this building's own sales. Open a unit to see the sales behind its estimate, or to flag it."
+        note={
+          roughCount === valued.length && valued.length > 0
+            ? "What each unit would likely sell for now. This building rarely sells, so these are rough estimates from its sales over the last ten years. Open a unit to see the sales behind it, or to flag it."
+            : "What each unit would likely sell for now, worked out from this building's own sales. Open a unit to see the sales behind its estimate, or to flag it."
+        }
       >
         {valued.length === 0 ? (
-          <Empty title="No estimates for this building yet">
-            It needs at least three sales in the last three years that count. Estimates appear after the weekly
-            refresh once it has them.
+          <Empty title="No estimates for this building">
+            None of its units has sold in the last ten years, so there&apos;s nothing in this building to base an
+            estimate on. Estimates appear after the weekly refresh once one sells.
           </Empty>
         ) : (
           <>
@@ -211,7 +222,7 @@ function UnitList({ units }: { units: Unit[] }) {
                 {u.low_price ? `${usdShort(u.low_price)} – ${usdShort(u.high_price)}` : "—"}
               </td>
               <td className="wide text-slate">
-                {u.confidence ? CONFIDENCE[u.confidence]?.label.replace(" confidence", "") : "Not enough sales"}
+                {u.confidence ? CONFIDENCE[u.confidence]?.short ?? u.confidence : "No sales to go on"}
               </td>
             </tr>
           ))}

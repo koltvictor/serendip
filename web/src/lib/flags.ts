@@ -38,10 +38,29 @@ export const EXCLUDING_SALE_REASONS = ["not_market", "wrong_details"];
 
 export const NEIGHBORHOODS = ["TriBeCa", "SoHo", "West Village", "Greenwich Village & NoHo", "Financial District"];
 
-export const CONFIDENCE: Record<string, { label: string; explain: string }> = {
-  high: { label: "High confidence", explain: "Five or more similar recent sales in the building, and they agree closely." },
-  medium: { label: "Medium confidence", explain: "The building's recent sales agree reasonably well." },
-  low: { label: "Low confidence", explain: "The building's recent sales are spread out, so treat this as rough." },
+export const CONFIDENCE: Record<string, { label: string; short: string; explain: string }> = {
+  high: {
+    label: "High confidence",
+    short: "High",
+    explain: "Five or more similar recent sales in the building, and they agree closely.",
+  },
+  medium: { label: "Medium confidence", short: "Medium", explain: "The building's recent sales agree reasonably well." },
+  low: {
+    label: "Low confidence",
+    short: "Low",
+    explain: "The building's recent sales are spread out, so treat this as approximate.",
+  },
+  rough: {
+    label: "Rough estimate",
+    short: "Rough",
+    explain:
+      "This building rarely sells, so its own sales from the last ten years are averaged and pulled slightly toward the neighborhood's typical level.",
+  },
+  rough_few: {
+    label: "Rough estimate from one or two sales",
+    short: "Rough, 1–2 sales",
+    explain: "Only one or two sales in this building in ten years, so treat it as a starting point.",
+  },
 };
 
 export function pct(n: number | null | undefined, digits = 1): string {

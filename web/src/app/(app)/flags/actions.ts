@@ -45,12 +45,12 @@ export async function flagUnit(form: FormData) {
   const value = valueRaw ? parseDollars(valueRaw) : null;
   if (valueRaw && value == null) redirect(`/units/${bbl}?error=value#flag`);
   const estimate = await one<{ predicted_price: string }>(
-    "select predicted_price from predictions where kind = 'live' and bbl = $1",
+    "select predicted_price from predictions where kind = 'live' and subject_kind = 'unit' and subject_id = $1",
     [bbl],
   );
   await query(
-    `insert into flags (kind, bbl, reason, value_usd, note, estimate_usd, created_by)
-     values ('unit', $1, $2, $3, $4, $5, $6)`,
+    `insert into flags (subject_kind, subject_id, asset_kind, asset_id, reason, value_usd, note, estimate_usd, created_by)
+     values ('unit', $1, 'unit', $1, $2, $3, $4, $5, $6)`,
     [bbl, reason, value, text(form, "note").slice(0, NOTE_MAX) || null, estimate?.predicted_price ?? null, user.email],
   );
   revalidatePath("/accuracy");
@@ -69,7 +69,8 @@ export async function flagSale(form: FormData) {
   );
   if (!sale) redirect("/buildings");
   await query(
-    `insert into flags (kind, bbl, sale_id, reason, note, created_by) values ('sale', $1, $2, $3, $4, $5)`,
+    `insert into flags (subject_kind, subject_id, asset_kind, asset_id, reason, note, created_by)
+     values ('sale', $2, 'unit', $1, $3, $4, $5)`,
     [sale.bbl, saleId, reason, text(form, "note").slice(0, NOTE_MAX) || null, user.email],
   );
   if (EXCLUDING_SALE_REASONS.includes(reason)) await requestValuation();
@@ -85,7 +86,7 @@ export async function closeFlag(form: FormData) {
   if (!/^\d+$/.test(id)) redirect("/accuracy#flags");
   const flag = await one<{ kind: string; reason: string; bbl: string }>(
     `update flags set closed_at = now(), closed_by = $2 where id = $1 and closed_at is null
-     returning kind, reason, bbl`,
+     returning subject_kind as kind, reason, asset_id as bbl`,
     [id, user.email],
   );
   if (flag?.kind === "sale" && EXCLUDING_SALE_REASONS.includes(flag.reason)) await requestValuation();

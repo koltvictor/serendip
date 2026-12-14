@@ -6,7 +6,12 @@ Each comparable gives two readings of the target unit's value, then the two are 
   * price relative to the city's assessed value, which the city splits between a building's units by
     their share in the condo, so it already reflects floor, size and position.
 Comparables are weighted by recency and similarity; ones that disagree sharply with the rest are dropped.
-Fewer than `min_comps` recent comparables means no score.
+Fewer than `min_comps` recent comparables means no same-building estimate.
+
+Rough estimates cover buildings that rarely sell: the building's own sales over ten years, each
+normalized for floor, size and the neighborhood index, averaged and pulled slightly toward the
+neighborhood's typical level. A building with no sales of its own gets nothing; the backtest showed
+neighbors are no guide to it. Rough estimates are graded, ranged and thresholded separately.
 """
 
 from __future__ import annotations
@@ -17,7 +22,7 @@ import statistics
 from dataclasses import dataclass, field
 from datetime import date
 
-MODEL_VERSION = "v1-comps"
+MODEL_VERSION = "v1.1-comps-rough"
 
 
 @dataclass(frozen=True)
@@ -32,7 +37,14 @@ class Params:
     developer_weight: float = 0.6
     old_weight: float = 0.25
     trim_mads: float = 3.0
+    # The outlier filter never gets narrower than this spread (in log $/sf, about ±20% at three spreads),
+    # so two near-identical sales can't make it throw out the rest of the building.
+    trim_min_mad: float = 0.05
     index_min_sales: int = 15
+    rough_max_age_years: float = 10.0
+    rough_half_life_years: float = 3.0
+    rough_shrink: float = 0.25  # weight of the neighborhood's typical level, in sale-weights
+    rough_few_below: int = 3  # fewer own sales than this: the "few sales" rough level
 
 
 @dataclass
@@ -95,6 +107,7 @@ class Valuer:
     size_coef: float = 0.0
     _by_building: dict = field(default_factory=dict, init=False)
     _index_cache: dict = field(default_factory=dict, init=False)
+    _prior_cache: dict = field(default_factory=dict, init=False)
 
     def __post_init__(self):
         by = collections.defaultdict(list)
@@ -152,6 +165,84 @@ class Valuer:
         self._index_cache[key] = idx
         return idx
 
+    # --- rough estimates for buildings that rarely sell --------------------
+    def _effect(self, s: Sale, idx: dict, floor: float | None) -> float | None:
+        """A sale's $/sf with the neighborhood level, floor and size taken out."""
+        level = idx.get((s.neighborhood, quarter(s.sale_date)))
+        if level is None:
+            return None
+        return s.lpsf - level - self.floor_coef * (floor or 0.0) - self.size_coef * math.log(s.sqft)
+
+    def _neighborhood_effect(self, neighborhood: str, as_of: date, idx: dict) -> tuple[float, float] | None:
+        """The neighborhood's typical normalized level, and the typical floor of the sales behind it."""
+        key = (quarter(as_of), neighborhood)
+        if key not in self._prior_cache:
+            p = self.params
+            pool = [
+                s for s in self.sales
+                if s.neighborhood == neighborhood and s.known_date <= as_of and not s.developer
+                and s.floor is not None and (as_of - s.sale_date).days <= p.rough_max_age_years * 365.25
+            ]
+            effects = [e for s in pool for e in [self._effect(s, idx, s.floor)] if e is not None]
+            self._prior_cache[key] = (
+                (statistics.median(effects), statistics.median(s.floor for s in pool)) if len(effects) >= 20 else None
+            )
+        return self._prior_cache[key]
+
+    def predict_rough(self, t: Target, as_of: date) -> dict | None:
+        p = self.params
+        idx = self.index(as_of)
+        now_level = idx.get((t.neighborhood, quarter(as_of)))
+        neighborhood = self._neighborhood_effect(t.neighborhood, as_of, idx)
+        if now_level is None or neighborhood is None:
+            return None
+        prior, typical_floor = neighborhood
+        own = [
+            c for c in self._by_building.get(t.building_id, [])
+            if c.known_date <= as_of and not (t.before and c.sale_date >= t.before)
+            and 0 <= (as_of - c.sale_date).days <= p.rough_max_age_years * 365.25
+        ]
+        if not own:
+            return None
+        # A unit with no floor on record is taken to be on its building's typical floor (or the neighborhood's),
+        # and a sale with no floor on the unit's floor, so a missing floor can't move the estimate by itself.
+        known_floors = [c.floor for c in own if c.floor is not None]
+        t_floor = t.floor if t.floor is not None else (statistics.mean(known_floors) if known_floors else typical_floor)
+        reads = []
+        for c in own:
+            e = self._effect(c, idx, c.floor if c.floor is not None else t_floor)
+            if e is None:
+                continue
+            age = (as_of - c.sale_date).days / 365.25
+            w = 0.5 ** (age / p.rough_half_life_years) * (p.developer_weight if c.developer else 1.0)
+            reads.append((e, w, age, c))
+        if not reads:
+            return None
+        weight = sum(w for _e, w, _a, _c in reads)
+        effect = (sum(e * w for e, w, _a, _c in reads) + p.rough_shrink * prior) / (weight + p.rough_shrink)
+        unit_terms = self.floor_coef * t_floor + self.size_coef * math.log(t.sqft)
+        log_psf = now_level + effect + unit_terms
+        price = math.exp(log_psf) * t.sqft
+        total = weight + p.rough_shrink
+        comps = [
+            {"sale_id": c.id, "weight": round(w / total, 3), "adjusted_psf": round(math.exp(now_level + e + unit_terms))}
+            for e, w, _a, c in sorted(reads, key=lambda r: -r[1])[:11]
+        ]
+        comps.append({"sale_id": None, "weight": round(p.rough_shrink / total, 3),
+                      "adjusted_psf": round(math.exp(now_level + prior + unit_terms))})
+        return {
+            "predicted_price": round(price),
+            "predicted_psf": round(math.exp(log_psf)),
+            "low_price": round(price),
+            "high_price": round(price),
+            "n_comps": len(reads),
+            "median_comp_age_days": round(statistics.median(a for _e, _w, a, _c in reads) * 365.25),
+            "dispersion": None,
+            "confidence": "rough" if len(reads) >= p.rough_few_below else "rough_few",
+            "method": "rough",
+            "comps": comps,
+        }
+
     # --- prediction ---------------------------------------------------------
     def predict(self, t: Target, as_of: date) -> dict | None:
         p = self.params
@@ -207,11 +298,16 @@ class Valuer:
             "median_comp_age_days": round(psf["median_age"] * 365.25),
             "dispersion": round(spread, 4),
             "confidence": confidence,
+            "method": "comps",
             "comps": [
                 {"sale_id": c.id, "weight": round(w, 3), "adjusted_psf": round(math.exp(v))}
                 for v, w, _a, c in sorted(psf["kept"], key=lambda r: -r[1])[:12]
             ],
         }
+
+    def estimate(self, t: Target, as_of: date) -> dict | None:
+        """Same-building estimate if the building has enough recent sales, otherwise a rough one."""
+        return self.predict(t, as_of) or self.predict_rough(t, as_of)
 
     def _settle(self, reads: list) -> dict | None:
         p = self.params
@@ -219,7 +315,7 @@ class Valuer:
             return None
         center = wmedian([(v, w) for v, w, _a, _c in reads])
         mad = wmedian([(abs(v - center), w) for v, w, _a, _c in reads]) or 0.03
-        kept = [r for r in reads if abs(r[0] - center) <= p.trim_mads * 1.4826 * mad]
+        kept = [r for r in reads if abs(r[0] - center) <= p.trim_mads * 1.4826 * max(mad, p.trim_min_mad)]
         if sum(1 for r in kept if r[2] <= p.index_max_years) < p.min_comps:
             return None
         center = wmedian([(v, w) for v, w, _a, _c in kept])

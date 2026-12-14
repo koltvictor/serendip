@@ -8,7 +8,6 @@ import { formatDate } from "@/lib/format";
 type Row = {
   id: string;
   address: string | null;
-  addresses: string[];
   neighborhood: string;
   year_built: number | null;
   residential_units: number;
@@ -47,24 +46,24 @@ export default async function BuildingsPage({
   const nb = n && NEIGHBORHOODS.includes(n) ? n : null;
   const search = (q ?? "").trim().slice(0, 80);
   const { rows } = await query<Row>(
-    `select b.id::text, b.address, b.addresses, b.neighborhood, b.year_built, b.residential_units,
+    `select b.id::text, b.address, b.neighborhood, b.year_built, b.residential_units,
             count(s.id) filter (where not s.excluded and s.sale_date > current_date - interval '3 years')::int as sales_3y,
             case when count(*) filter (where not s.excluded and u.sqft > 0 and s.sale_date > current_date - interval '2 years'
                       and not ('developer' = any(s.flags) or 'no_deed' = any(s.flags))) >= 3
                    then percentile_cont(0.5) within group (order by s.price / u.sqft) filter (where not s.excluded and u.sqft > 0 and s.sale_date > current_date - interval '2 years'
                       and not ('developer' = any(s.flags) or 'no_deed' = any(s.flags))) end as median_psf,
             max(s.sale_date) filter (where not s.excluded) as last_sale,
-            (select count(*)::int from predictions p join units pu on pu.bbl = p.bbl
-              where p.kind = 'live' and pu.building_id = b.id) as valued
+            (select count(*)::int from predictions p join units pu on pu.bbl = p.subject_id
+              where p.kind = 'live' and p.subject_kind = 'unit' and pu.building_id = b.id) as valued
      from buildings b
      join units u on u.building_id = b.id
      left join sales s on s.bbl = u.bbl
      where ($1::text is null or b.neighborhood = $1)
        and ($2::text = '' or exists (select 1 from unnest(array_append(b.addresses, b.address)) a
-                                     where address_key(a) like '%' || $2 || '%'))
+                                     where address_key(a) like '%' || address_key($2) || '%'))
      group by b.id
      order by ${SORTS[sort].sql.map((e) => `${e} ${dir} nulls last`).join(", ")}, b.address`,
-    [nb, addressKey(search)],
+    [nb, search],
   );
   const shown = all || search ? rows : rows.slice(0, FIRST);
   const link = (name: string | null, everything = false, sortKey = sort, sortDir = dir) => {
@@ -160,9 +159,6 @@ export default async function BuildingsPage({
                       <Link href={`/buildings/${r.id}`} className="row-link font-medium">
                         {titleCase(r.address)}
                       </Link>
-                      {otherAddresses(r).length > 0 && (
-                        <span className="block text-[12.5px] text-slate">Also {otherAddresses(r).map(titleCase).join(", ")}</span>
-                      )}
                     </td>
                     <td className="wide text-slate">{r.neighborhood}</td>
                     <td className="r wide text-slate">{r.year_built ?? "—"}</td>
@@ -190,20 +186,6 @@ export default async function BuildingsPage({
       )}
     </div>
   );
-}
-
-function otherAddresses(r: Row): string[] {
-  return (r.addresses ?? []).filter((a) => a !== r.address);
-}
-
-/** "140 West Street", "140 west st" and "140West" all become "140WESTST", matching the DOF address the same way. */
-function addressKey(s: string): string {
-  return s
-    .toUpperCase()
-    .replace(/\b(\d+)(ST|ND|RD|TH)\b/g, "$1")
-    .replace(/\bSTREET\b/g, "ST")
-    .replace(/\bAVENUE\b/g, "AVE")
-    .replace(/[^A-Z0-9]/g, "");
 }
 
 function Pill({ href, active, label }: { href: string; active: boolean; label: string }) {

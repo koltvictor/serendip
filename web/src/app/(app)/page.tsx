@@ -32,7 +32,7 @@ export default async function BriefPage() {
     ),
     one<{ units: number; buildings: number }>(
       `select count(*)::int as units, count(distinct u.building_id)::int as buildings
-       from predictions p join units u on u.bbl = p.bbl where p.kind = 'live'`,
+       from predictions p join units u on u.bbl = p.subject_id where p.kind = 'live' and p.subject_kind = 'unit'`,
     ),
     one<{ n: number }>("select count(*)::int as n from flags where closed_at is null"),
   ]);

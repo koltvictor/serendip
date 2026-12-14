@@ -1,0 +1,15 @@
+node_modules/
+.next/
+.wrangler/
+__pycache__/
+.venv/
+.pytest_cache/
+data/
+certs/
+*.dump
+.env
+.env.local
+web/.env.local
+web/next-env.d.ts
+*.tsbuildinfo
+.DS_Store

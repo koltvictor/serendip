@@ -1,0 +1,12 @@
+name = "serendip-email"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Raw emails go here; the worker on the droplet indexes them every few minutes.
+[[r2_buckets]]
+binding = "ARCHIVE"
+bucket_name = "serendip-archive"
+
+[vars]
+# Who may send to in@serendip.gallery. Full addresses, or "@domain" to allow a domain and its subdomains.
+ALLOWED_SENDERS = "kolt@koltadams.com,milo@milomiloscia.com,john@lopudmanagement.com,@streeteasy.com,@zillow.com,@compass.com,@corcoran.com"

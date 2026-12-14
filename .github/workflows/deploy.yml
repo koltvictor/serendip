@@ -1,0 +1,70 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r worker/requirements-dev.txt
+      - run: python -m pytest -q
+        working-directory: worker
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: web/Dockerfile
+          tags: serendip-web:latest
+          load: true
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+      - name: Build worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: worker/Dockerfile
+          tags: serendip-worker:latest
+          load: true
+          cache-from: type=gha,scope=worker
+          cache-to: type=gha,mode=max,scope=worker
+
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.DROPLET_SSH_KEY }}
+          HOST: ${{ secrets.DROPLET_HOST }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts
+
+      - name: Ship images and restart
+        env:
+          HOST: ${{ secrets.DROPLET_HOST }}
+        run: |
+          SSH="ssh -i $HOME/.ssh/deploy root@$HOST"
+          docker save serendip-web:latest serendip-worker:latest | gzip | $SSH 'gunzip | docker load'
+          scp -i ~/.ssh/deploy compose.yaml Caddyfile root@$HOST:/opt/serendip/
+          $SSH 'cd /opt/serendip && docker compose up -d --remove-orphans && docker image prune -f'
+          sleep 15
+          $SSH 'cd /opt/serendip && docker compose ps'
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors https://serendip.gallery/api/health

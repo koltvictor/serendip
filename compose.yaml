@@ -1,0 +1,71 @@
+# Production stack on the droplet. Images are built by GitHub Actions and loaded here.
+name: serendip
+
+x-db-url: &db-url postgresql://serendip:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/serendip
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: serendip
+      POSTGRES_USER: serendip
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U serendip -d serendip"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  migrate:
+    image: serendip-worker:latest
+    command: ["python", "-m", "serendip.migrate"]
+    env_file: .env
+    environment:
+      DATABASE_URL: *db-url
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  worker:
+    image: serendip-worker:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: *db-url
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    image: serendip-web:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: *db-url
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/etc/caddy/certs:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

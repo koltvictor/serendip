@@ -1,0 +1,12 @@
+# TLS uses a Cloudflare origin certificate (Cloudflare SSL mode: Full (strict)).
+serendip.gallery {
+	tls /etc/caddy/certs/origin.pem /etc/caddy/certs/origin.key
+	encode zstd gzip
+	header -Server
+	reverse_proxy web:3000
+}
+
+www.serendip.gallery {
+	tls /etc/caddy/certs/origin.pem /etc/caddy/certs/origin.key
+	redir https://serendip.gallery{uri} permanent
+}

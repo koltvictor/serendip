@@ -1,0 +1,15 @@
+{
+  "name": "serendip-email-worker",
+  "private": true,
+  "packageManager": "pnpm@10.28.0",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261211.1",
+    "typescript": "~5.9.3",
+    "wrangler": "^4.173.1"
+  }
+}

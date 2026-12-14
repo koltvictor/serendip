@@ -3,6 +3,8 @@ name: Deploy
 on:
   push:
     branches: [main]
+    # The email worker deploys with wrangler; docs don't change the server.
+    paths-ignore: ["email-worker/**", "**.md"]
   workflow_dispatch:
 
 concurrency:

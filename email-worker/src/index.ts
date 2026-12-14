@@ -1,4 +1,4 @@
-import { archiveKey, isAllowed } from "./allow.ts";
+import { archiveKey, senderAllowed } from "./allow.ts";
 
 interface Env {
   ARCHIVE: R2Bucket;
@@ -7,7 +7,7 @@ interface Env {
 
 export default {
   async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
-    if (!isAllowed(message.from, env.ALLOWED_SENDERS)) {
+    if (!senderAllowed(message.from, message.headers.get("from"), env.ALLOWED_SENDERS)) {
       message.setReject("This address doesn't accept mail from you.");
       return;
     }

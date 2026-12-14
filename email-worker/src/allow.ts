@@ -13,6 +13,21 @@ export function isAllowed(from: string, allowList: string): boolean {
     });
 }
 
+/** The bare address from a From header: "StreetEasy <alerts@streeteasy.com>" -> "alerts@streeteasy.com". */
+export function addressOf(header: string | null): string {
+  if (!header) return "";
+  const angled = header.match(/<([^<>\s]+@[^<>\s]+)>/);
+  return (angled ? angled[1] : header).trim();
+}
+
+/**
+ * Portals often send from a bounce address on another domain (SendGrid, SES),
+ * so the visible From header also counts. Either one on the list is enough.
+ */
+export function senderAllowed(envelopeFrom: string, headerFrom: string | null, allowList: string): boolean {
+  return isAllowed(envelopeFrom, allowList) || isAllowed(addressOf(headerFrom), allowList);
+}
+
 /** Archive key: alphabetical order is time order, so intake can resume from a cursor. */
 export function archiveKey(now: Date, id: string): string {
   const y = now.getUTCFullYear();

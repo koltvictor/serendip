@@ -16,6 +16,7 @@ from . import backup, housekeeping, intake, migrate
 from .city import load as city_load
 from .valuation import run as valuation_run
 from .config import Config
+from .db import connect, get_state, set_state
 from .runs import job_run
 from .storage import open_storage
 
@@ -43,13 +44,25 @@ def make_jobs(config: Config):
         with job_run(config.database_url, "valuation") as detail:
             detail.update(valuation_run.run(config.database_url))
 
+    def valuation_if_requested():
+        """Flags on sales ask for a fresh valuation; run it here so they take effect within minutes."""
+        with connect(config.database_url) as conn:
+            requested = get_state(conn, "valuation_requested")
+            done = get_state(conn, "valuation_done_for")
+        if not requested or requested == done:
+            return
+        valuation_job()
+        with connect(config.database_url) as conn:
+            set_state(conn, "valuation_done_for", requested)
+            conn.commit()
+
     def city_job():
         with job_run(config.database_url, "city") as detail:
             detail.update(city_load.run(config.database_url))
         valuation_job()
 
     return {"intake": intake_job, "backup": backup_job, "housekeeping": housekeeping_job,
-            "city": city_job, "valuation": valuation_job}
+            "city": city_job, "valuation": valuation_job, "valuation_if_requested": valuation_if_requested}
 
 
 def main(argv: list[str]) -> int:
@@ -71,6 +84,8 @@ def main(argv: list[str]) -> int:
     scheduler = BlockingScheduler(timezone=config.market_tz)
     common = {"max_instances": 1, "coalesce": True, "misfire_grace_time": 300}
     scheduler.add_job(jobs["intake"], "interval", minutes=config.intake_interval_minutes, id="intake", **common)
+    scheduler.add_job(jobs["valuation_if_requested"], "interval", minutes=config.intake_interval_minutes,
+                      id="valuation_if_requested", **common)
     scheduler.add_job(jobs["backup"], CronTrigger(hour=3, minute=30, timezone=config.market_tz), id="backup", **common)
     scheduler.add_job(jobs["housekeeping"], CronTrigger(hour=4, minute=0, timezone=config.market_tz), id="housekeeping", **common)
     # City records refresh weekly; ACRIS and DOF update on their own weekly-to-monthly cycles.

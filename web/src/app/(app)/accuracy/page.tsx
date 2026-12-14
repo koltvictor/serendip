@@ -1,6 +1,11 @@
-import { one } from "@/lib/db";
-import { formatWhen } from "@/lib/format";
-import { pct } from "@/lib/flags";
+import Link from "next/link";
+
+import { closeFlag } from "@/app/(app)/flags/actions";
+import { Empty, Facts, PageHeader, Section, TablePanel } from "@/components/ui";
+import { one, query } from "@/lib/db";
+import { SALE_REASONS, UNIT_REASONS, leans, pct, titleCase, usdShort } from "@/lib/flags";
+import { formatDate, formatWhen } from "@/lib/format";
+import { firstName } from "@/lib/people";
 
 type Metric = { n: number; median_error?: number; within_5?: number; within_10?: number; bias?: number };
 type Summary = {
@@ -11,121 +16,244 @@ type Summary = {
   by_era: Record<string, Metric>;
   by_confidence: Record<string, Metric>;
   by_comp_age: Record<string, Metric>;
+  range?: { coverage: number; half_width: Record<string, number> };
   gate: number;
   lag_days: number;
   from: string;
 };
-
-const ERA: Record<string, string> = { prewar: "Prewar (before 1940)", postwar: "Postwar (1940–1999)", new: "2000 and later", unknown: "Unknown" };
-const ORDER: Record<string, string[]> = {
-  confidence: ["high", "medium", "low"],
-  comp_age: ["under 1 year", "1 to 2 years", "over 2 years"],
+type Flag = {
+  id: string;
+  kind: string;
+  reason: string;
+  bbl: string;
+  value_usd: string | null;
+  estimate_usd: string | null;
+  note: string | null;
+  created_by: string;
+  created_at: Date;
+  unit_label: string | null;
+  address: string | null;
+  sale_date: Date | null;
+  sale_price: string | null;
+  estimate_now: string | null;
 };
 
+const ERA: Record<string, string> = {
+  prewar: "Prewar, before 1940",
+  postwar: "Postwar, 1940 to 1999",
+  new: "2000 and later",
+  unknown: "Year unknown",
+};
+const CONF: Record<string, string> = { high: "High confidence", medium: "Medium confidence", low: "Low confidence" };
+
 export default async function AccuracyPage() {
-  const run = await one<{ run_at: Date; model_version: string; summary: Summary; gate_pass: boolean | null }>(
-    "select run_at, model_version, summary, gate_pass from accuracy_runs order by id desc limit 1",
-  );
+  const [run, multiple, flags] = await Promise.all([
+    one<{ run_at: Date; model_version: string; summary: Summary; gate_pass: boolean | null }>(
+      "select run_at, model_version, summary, gate_pass from accuracy_runs order by id desc limit 1",
+    ),
+    one<{ value: number }>("select value from settings where key = 'list_a_error_multiple'"),
+    query<Flag>(
+      `select f.id::text, f.kind, f.reason, f.bbl, f.value_usd, f.estimate_usd, f.note, f.created_by, f.created_at,
+              u.unit_label, b.address, s.sale_date, s.price as sale_price, p.predicted_price as estimate_now
+       from flags f
+       join units u on u.bbl = f.bbl join buildings b on b.id = u.building_id
+       left join sales s on s.id = f.sale_id
+       left join predictions p on p.bbl = f.bbl and p.kind = 'live'
+       where f.closed_at is null
+       order by f.created_at desc`,
+    ),
+  ]);
+
+  const flagSection = <FlagList flags={flags.rows} />;
   if (!run || !run.summary.resale) {
     return (
       <div>
-        <h1 className="text-[22px] font-medium tracking-[-0.02em]">Accuracy</h1>
-        <p className="mt-6 rounded-xl border border-line bg-panel px-6 py-10 text-center text-quiet">
-          No backtest yet. It runs after the weekly city-records refresh.
-        </p>
+        <PageHeader title="Accuracy" />
+        <div className="mt-6">
+          <Empty title="No accuracy test yet">It runs after the weekly city records refresh, on Sunday nights.</Empty>
+        </div>
+        {flagSection}
       </div>
     );
   }
   const s = run.summary;
+  const miss = s.resale.median_error ?? 0;
+  const bar = miss * Number(multiple?.value ?? 1.5);
+  const inside = Math.round((s.range?.coverage ?? 0.8) * 10);
+  const widths = s.range?.half_width;
+
   return (
     <div>
-      <h1 className="text-[22px] font-medium tracking-[-0.02em]">Accuracy</h1>
-      <p className="mt-1 text-quiet">
-        Every resale since {s.from.slice(0, 4)} was predicted using only what was public {s.lag_days} days before it
-        closed, then checked against the recorded price.
-      </p>
+      <PageHeader
+        title="Accuracy"
+        lead={`How close the estimates come to real sale prices. We tested them on ${s.resale.n.toLocaleString("en-US")} resales since ${s.from.slice(0, 4)}, each estimated using only what was public ${Math.round(s.lag_days / 30)} months before it closed.`}
+      />
 
-      <div className="mt-8 rounded-xl border border-line bg-panel px-6 py-5">
-        <p className="text-[15px]">
-          {run.gate_pass ? "Gate met" : "Gate not met"}: median error {pct(s.resale.median_error)} against a target of{" "}
-          {pct(s.gate, 0)}.
+      <section className="mt-7 rounded-md border border-mortar bg-panel px-5 py-6 sm:px-7">
+        <div className="grid gap-6 md:grid-cols-[auto_1fr] md:items-end md:gap-10">
+          <div>
+            <p className="text-[13.5px] text-slate">Typical miss</p>
+            <p className="mt-1 text-[48px] font-[640] leading-none tracking-[-0.03em]">{pct(miss)}</p>
+          </div>
+          <div className="max-w-[60ch]">
+            <p className="text-[15.5px]">
+              Half of the estimates landed within {pct(miss)} of the price the unit actually sold for.{" "}
+              {run.gate_pass ? (
+                <>That meets the target of {pct(s.gate, 0)}.</>
+              ) : (
+                <>The target is {pct(s.gate, 0)}, so we&apos;re not there yet.</>
+              )}
+            </p>
+            {!run.gate_pass && (
+              <p className="mt-1 text-[14px] text-slate">
+                City records can&apos;t see condition, views or outdoor space. Reading those from listings is the next
+                step and should close most of the gap.
+              </p>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <Facts
+        className="mt-4"
+        items={[
+          { label: "Within 10%", value: pct(s.resale.within_10, 0), note: `Within 5%: ${pct(s.resale.within_5, 0)}` },
+          { label: "Leans", value: leans(s.resale.bias), note: "On a typical sale" },
+          { label: "Has an estimate", value: pct(s.coverage.resale, 0), note: "Of resales tested" },
+          {
+            label: "Likely range holds",
+            value: `${inside} in 10`,
+            note: widths ? `About ±${Math.round(widths.high * 100)}% at high confidence` : "Of past sales",
+          },
+        ]}
+      />
+
+      <Section title="What this means for deals">
+        <p className="max-w-[68ch]">
+          A listing has to be at least <strong className="font-[620]">{pct(bar)}</strong> below its estimate before it
+          counts as cheap. That&apos;s {Number(multiple?.value ?? 1.5)} times the typical miss, so an estimating error
+          alone can&apos;t put a unit on the list. Every point of accuracy gained lowers that bar and lets more real
+          deals through.
         </p>
-        {!run.gate_pass && (
-          <p className="mt-1 text-quiet">
-            City records have no information on condition, outdoor space or exposure. Listing data adds those in Phase 2.
-          </p>
-        )}
-      </div>
+      </Section>
 
-      <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label="Median error" value={pct(s.resale.median_error)} note={`${s.resale.n} resales`} />
-        <Stat label="Within 10%" value={pct(s.resale.within_10, 0)} note={`within 5%: ${pct(s.resale.within_5, 0)}`} />
-        <Stat label="Bias" value={pct(s.resale.bias)} note="negative = estimates run low" />
-        <Stat label="Coverage" value={pct(s.coverage.resale, 0)} note="resales with enough comparables" />
-      </div>
+      {flagSection}
 
-      <Table title="By neighborhood" rows={s.by_neighborhood} />
-      <Table title="By building age" rows={s.by_era} label={(k) => ERA[k] ?? k} />
-      <Table title="By confidence" rows={s.by_confidence} order={ORDER.confidence} label={(k) => k[0].toUpperCase() + k.slice(1)} />
-      <Table title="By age of the comparables" rows={s.by_comp_age} order={ORDER.comp_age} label={(k) => k[0].toUpperCase() + k.slice(1)} />
-
-      <p className="mt-8 text-[12px] text-faint">
-        Developer sales, measured separately: median error {pct(s.developer.median_error)} over {s.developer.n} sales.
-        Model {run.model_version}, run {formatWhen(run.run_at)}.
+      <Breakdown title="By neighborhood" rows={s.by_neighborhood} />
+      <Breakdown title="By building age" rows={s.by_era} label={(k) => ERA[k] ?? k} />
+      <Breakdown
+        title="By confidence"
+        rows={s.by_confidence}
+        order={["high", "medium", "low"]}
+        label={(k) => CONF[k] ?? k}
+        note="High confidence means five or more similar recent sales in the building that agree closely."
+      />
+      <p className="mt-10 max-w-[72ch] text-[13px] text-slate">
+        New units sold by the developer are tested separately, because developers price a whole building at once:
+        typical miss {pct(s.developer.median_error)} over {s.developer.n.toLocaleString("en-US")} sales. Last tested{" "}
+        {formatWhen(run.run_at)}, estimate method {run.model_version}.
       </p>
     </div>
   );
 }
 
-function Stat({ label, value, note }: { label: string; value: string; note: string }) {
+function FlagList({ flags }: { flags: Flag[] }) {
   return (
-    <div className="rounded-xl border border-line bg-panel px-5 py-4">
-      <p className="text-[12px] text-quiet">{label}</p>
-      <p className="num mt-1 text-[20px]">{value}</p>
-      <p className="mt-1 text-[12px] text-faint">{note}</p>
-    </div>
+    <Section
+      id="flags"
+      title="Flags"
+      note="Estimates and sales one of us thinks are off. Unit flags are notes to check. A sale flagged as not a market sale, or with wrong details, stops counting until the flag is removed."
+    >
+      {flags.length === 0 ? (
+        <Empty title="No open flags">Flag an estimate from any unit page, or a sale from any building page.</Empty>
+      ) : (
+        <ul className="divide-y divide-wash rounded-md border border-mortar bg-panel">
+          {flags.map((f) => (
+            <li key={f.id} className="grid gap-3 px-4 py-4 sm:grid-cols-[1fr_auto] sm:items-start sm:px-5">
+              <div className="min-w-0">
+                <p>
+                  <Link href={`/units/${f.bbl}`} className="font-medium hover:underline hover:underline-offset-2">
+                    {titleCase(f.address)}, {f.unit_label ? `unit ${f.unit_label}` : "unit with no number"}
+                  </Link>
+                </p>
+                <p className="mt-0.5">
+                  {f.kind === "unit"
+                    ? UNIT_REASONS[f.reason]
+                    : `Sale of ${formatDate(f.sale_date)} for ${usdShort(f.sale_price)}: ${SALE_REASONS[f.reason]?.label.toLowerCase()}`}
+                  {f.kind === "unit" && f.value_usd && (
+                    <span className="text-slate">
+                      . Thinks it&apos;s worth {usdShort(f.value_usd)}; estimate was {usdShort(f.estimate_usd)}
+                      {f.estimate_now && f.estimate_now !== f.estimate_usd ? `, now ${usdShort(f.estimate_now)}` : ""}
+                    </span>
+                  )}
+                </p>
+                {f.note && <p className="mt-1 text-[14px] text-slate">&ldquo;{f.note}&rdquo;</p>}
+                <p className="mt-1 text-[12.5px] text-faint">
+                  {firstName(f.created_by)}, {formatWhen(f.created_at)}
+                </p>
+              </div>
+              <form action={closeFlag}>
+                <input type="hidden" name="id" value={f.id} />
+                <input type="hidden" name="return" value="/accuracy#flags" />
+                <button className="rounded-md border border-mortar px-3 py-1.5 text-[13px] hover:border-ink">
+                  {f.kind === "unit" ? "Mark done" : "Remove flag"}
+                </button>
+              </form>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
   );
 }
 
-function Table({
+function Breakdown({
   title,
   rows,
   order,
+  note,
   label = (k) => k,
 }: {
   title: string;
   rows: Record<string, Metric>;
   order?: string[];
+  note?: string;
   label?: (k: string) => string;
 }) {
-  const keys = order ? order.filter((k) => rows[k]) : Object.keys(rows);
+  const keys = order ? order.filter((k) => rows[k]) : Object.keys(rows).sort((a, b) => rows[b].n - rows[a].n);
   return (
-    <>
-      <h2 className="mt-10 mb-3 text-[13px] text-quiet">{title}</h2>
-      <div className="overflow-hidden rounded-xl border border-line bg-panel">
-        <table className="w-full text-left">
-          <thead className="border-b border-line text-[12px] text-quiet">
+    <Section title={title} note={note}>
+      <TablePanel minWidth={560} phoneMinWidth={360}>
+        <table className="data table-fixed">
+          <colgroup>
+            <col />
+            <col className="w-[120px]" />
+            <col className="w-[120px]" />
+            <col className="w-[120px] max-sm:w-0" />
+            <col className="w-[120px]" />
+          </colgroup>
+          <thead>
             <tr>
-              <th className="px-5 py-3 font-normal">Segment</th>
-              <th className="px-5 py-3 text-right font-normal">Resales</th>
-              <th className="px-5 py-3 text-right font-normal">Median error</th>
-              <th className="px-5 py-3 text-right font-normal">Within 10%</th>
-              <th className="px-5 py-3 text-right font-normal">Bias</th>
+              <th>&nbsp;</th>
+              <th className="r">Sales tested</th>
+              <th className="r">Typical miss</th>
+              <th className="r wide">Within 10%</th>
+              <th className="r">Leans</th>
             </tr>
           </thead>
           <tbody>
             {keys.map((k) => (
-              <tr key={k} className="border-b border-line last:border-0">
-                <td className="px-5 py-2.5">{label(k)}</td>
-                <td className="num px-5 py-2.5 text-right">{rows[k].n}</td>
-                <td className="num px-5 py-2.5 text-right">{pct(rows[k].median_error)}</td>
-                <td className="num px-5 py-2.5 text-right">{pct(rows[k].within_10, 0)}</td>
-                <td className="num px-5 py-2.5 text-right">{pct(rows[k].bias)}</td>
+              <tr key={k}>
+                <td className="font-medium">{label(k)}</td>
+                <td className="r">{rows[k].n.toLocaleString("en-US")}</td>
+                <td className="r">{pct(rows[k].median_error)}</td>
+                <td className="r wide">{pct(rows[k].within_10, 0)}</td>
+                <td className="r text-slate">{leans(rows[k].bias)}</td>
               </tr>
             ))}
           </tbody>
         </table>
-      </div>
-    </>
+      </TablePanel>
+    </Section>
   );
 }

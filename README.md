@@ -71,6 +71,8 @@ Sources, all on NYC Open Data (data.cityofnewyork.us): DOF annualized and rollin
 - **Privacy:** party names and addresses are reduced to flags on the way in and never stored.
 - **Valuation:** same-building comparables, weighted by recency and similarity, read two ways ($/sf with floor and size adjustments, and price relative to the city's assessed value) and averaged. Fewer than 3 recent comparables means no score.
 - **Backtest:** every resale since 2023 is predicted with what was public 120 days before it closed. Results are on the Accuracy page.
+- **Range:** the likely range on each estimate is set per confidence level so that 80% of backtested resales fell inside it (about ±17% at high confidence). Tested on 2025–26 sales it wasn't tuned on, it held 78% of the time.
+- **Flags:** any of us can flag a unit's estimate (a note to review, with what the estimate said then) or a past sale. A sale flagged as not a market sale, or with wrong details, stops counting toward estimates until the flag is removed; the worker re-runs the valuation within five minutes of such a flag. Open flags are listed on the Accuracy page.
 
 Run it now instead of waiting for Sunday (takes about 5 minutes): `docker compose exec -T worker python -m serendip.main once city`. Re-run only the valuation: `... once valuation`. An optional `SOCRATA_APP_TOKEN` in `.env` raises NYC Open Data's rate limits.
 

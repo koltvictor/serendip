@@ -1,3 +1,4 @@
+import math
 from datetime import date
 
 from serendip.valuation.engine import Sale, Target, Valuer
@@ -29,3 +30,14 @@ def test_drops_a_wild_comparable():
     sales.append(_sale(50, date(2025, 8, 1), 200_000))
     p = Valuer(sales).predict(Target("x", 1, "SoHo", 1000, 5, "A", None), date(2026, 1, 1))
     assert all(c["sale_id"] != 50 for c in p["comps"])
+
+
+def test_range_widths_cover_eighty_percent_per_level():
+    from serendip.valuation.run import range_widths
+
+    rows = [{"error": e / 100, "confidence": "high"} for e in range(-20, 21)]  # misses up to 20%
+    rows += [{"error": 0.05, "confidence": "low"}] * 5  # too few to calibrate on their own
+    w = range_widths(rows)
+    inside = sum(abs(math.log1p(r["error"])) <= w["high"] for r in rows if r["confidence"] == "high")
+    assert inside / 41 >= 0.8
+    assert w["low"] > 0 and w["medium"] == w["low"]  # both fall back to the overall width

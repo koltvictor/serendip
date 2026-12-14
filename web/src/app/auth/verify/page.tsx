@@ -15,16 +15,16 @@ export default async function VerifyPage({
   return (
     <main className="flex min-h-screen items-center justify-center px-6">
       <div className="w-full max-w-[340px]">
-        <p className="mb-10 text-[22px] font-medium tracking-[-0.02em]">Serendip</p>
+        <p className="mb-10 text-[24px] font-[650] tracking-[-0.02em]">Serendip</p>
         {email ? (
           <form action={completeSignIn}>
             <input type="hidden" name="token" value={token} />
-            <p className="mb-4 text-quiet">
+            <p className="mb-4 text-slate">
               Signing in as <span className="text-ink">{email}</span>
             </p>
             <button
               type="submit"
-              className="h-10 w-full rounded-md bg-ink text-paper transition hover:bg-black active:scale-[0.99]"
+              className="h-10 w-full rounded-md bg-ink text-ground transition hover:bg-patina active:scale-[0.99]"
             >
               Continue
             </button>
@@ -32,7 +32,7 @@ export default async function VerifyPage({
         ) : (
           <div>
             <p className="text-[15px]">This link has expired or was already used.</p>
-            <a href="/login" className="mt-6 inline-block text-quiet underline underline-offset-4 hover:text-ink">
+            <a href="/login" className="mt-6 inline-block text-slate underline underline-offset-4 hover:text-ink">
               Get a new link
             </a>
           </div>

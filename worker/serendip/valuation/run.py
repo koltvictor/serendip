@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import collections
 import logging
+import math
 from datetime import date, timedelta
 
 from psycopg.types.json import Jsonb
@@ -18,6 +19,10 @@ from .engine import MODEL_VERSION, Params, Sale, Target, Valuer
 
 log = logging.getLogger("serendip.valuation")
 BACKTEST_FROM = date(2023, 1, 1)
+# The range shown with each estimate is set so this share of past resales landed inside it.
+RANGE_COVERAGE = 0.8
+# A sale someone flagged as not a market sale, or with wrong details, stops counting until the flag is removed.
+EXCLUDING_FLAGS = ("not_market", "wrong_details")
 
 
 def _settings(conn) -> dict:
@@ -33,7 +38,10 @@ def load_sales(conn) -> list[Sale]:
         join units u on u.bbl = s.bbl
         join buildings b on b.id = u.building_id
         where not s.excluded and s.price > 0 and u.sqft > 0
-        """
+          and not exists (select 1 from flags f where f.sale_id = s.id and f.closed_at is null
+                          and f.reason = any(%s))
+        """,
+        (list(EXCLUDING_FLAGS),),
     ).fetchall()
     return [Sale(**r) for r in rows]
 
@@ -64,6 +72,23 @@ def summarise(rows: list[dict]) -> dict:
     }
 
 
+def _quantile(values: list[float], q: float) -> float | None:
+    values = sorted(values)
+    return values[min(len(values) - 1, int(q * len(values)))] if values else None
+
+
+def range_widths(resale: list[dict]) -> dict[str, float]:
+    """Half-width of the range, in log terms, per confidence level: RANGE_COVERAGE of past resales fell inside."""
+    miss = lambda rows: [abs(math.log1p(r["error"])) for r in rows]  # noqa: E731
+    up = lambda x: math.ceil(x * 10_000) / 10_000  # round up, so the share inside never drops below the target  # noqa: E731
+    overall = _quantile(miss(resale), RANGE_COVERAGE) or 0.15
+    widths = {}
+    for level in ("high", "medium", "low"):
+        rows = [r for r in resale if r["confidence"] == level]
+        widths[level] = up(_quantile(miss(rows), RANGE_COVERAGE)) if len(rows) >= 30 else up(overall)
+    return widths
+
+
 def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float) -> dict:
     valuer = Valuer(sales, params)
     floor_coef, size_coef, n_fit = valuer.fit(BACKTEST_FROM)
@@ -89,9 +114,18 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
         segment = {"kind": kind, "neighborhood": s.neighborhood, "era": _era(s.year_built),
                    "confidence": p["confidence"], "comp_age": _age_bucket(p["median_comp_age_days"])}
         scored.append({"error": error, **segment})
-        rows.append((run_id, s.bbl, s.id, as_of, p["predicted_price"], p["predicted_psf"], p["low_price"],
-                     p["high_price"], p["n_comps"], p["median_comp_age_days"], p["dispersion"], p["confidence"],
-                     Jsonb(p["comps"]), s.price, round(error, 4), Jsonb(segment)))
+        rows.append((s, as_of, p, error, segment))
+
+    resale = [r for r in scored if r["kind"] == "resale"]
+    widths = range_widths(resale)
+    rows = [
+        (run_id, s.bbl, s.id, as_of, p["predicted_price"], p["predicted_psf"],
+         round(p["predicted_price"] * math.exp(-widths[p["confidence"]])),
+         round(p["predicted_price"] * math.exp(widths[p["confidence"]])),
+         p["n_comps"], p["median_comp_age_days"], p["dispersion"], p["confidence"],
+         Jsonb(p["comps"]), s.price, round(error, 4), Jsonb(segment))
+        for s, as_of, p, error, segment in rows
+    ]
 
     conn.cursor().executemany(
         """
@@ -103,7 +137,6 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
         [(MODEL_VERSION, *r) for r in rows],
     )
 
-    resale = [r for r in scored if r["kind"] == "resale"]
     by = lambda key, pool: {  # noqa: E731
         value: summarise([r for r in pool if r[key] == value])
         for value in sorted({r[key] for r in pool})
@@ -117,6 +150,7 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
         "by_era": by("era", resale),
         "by_confidence": by("confidence", resale),
         "by_comp_age": by("comp_age", resale),
+        "range": {"coverage": RANGE_COVERAGE, "half_width": widths},
         "gate": gate,
         "lag_days": lag_days,
         "from": BACKTEST_FROM.isoformat(),
@@ -125,10 +159,11 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
     conn.execute("update accuracy_runs set summary = %s, gate_pass = %s where id = %s", (Jsonb(summary), gate_pass, run_id))
     conn.execute("delete from predictions where kind = 'backtest' and run_id <> %s", (run_id,))
     conn.commit()
-    return {"run_id": run_id, "resale": summary["resale"], "coverage": summary["coverage"], "gate_pass": gate_pass}
+    return {"run_id": run_id, "resale": summary["resale"], "coverage": summary["coverage"], "gate_pass": gate_pass,
+            "range_half_width": widths}
 
 
-def value_today(conn, sales: list[Sale], params: Params) -> dict:
+def value_today(conn, sales: list[Sale], params: Params, widths: dict[str, float]) -> dict:
     today = date.today()
     valuer = Valuer(sales, params)
     valuer.fit(today)
@@ -144,8 +179,10 @@ def value_today(conn, sales: list[Sale], params: Params) -> dict:
     for u in units:
         p = valuer.predict(Target(**u), today)
         if p:
-            rows.append((MODEL_VERSION, u["bbl"], today, p["predicted_price"], p["predicted_psf"], p["low_price"],
-                         p["high_price"], p["n_comps"], p["median_comp_age_days"], p["dispersion"],
+            w = widths[p["confidence"]]
+            rows.append((MODEL_VERSION, u["bbl"], today, p["predicted_price"], p["predicted_psf"],
+                         round(p["predicted_price"] * math.exp(-w)), round(p["predicted_price"] * math.exp(w)),
+                         p["n_comps"], p["median_comp_age_days"], p["dispersion"],
                          p["confidence"], Jsonb(p["comps"])))
     conn.execute("delete from predictions where kind = 'live'")
     conn.cursor().executemany(
@@ -162,6 +199,8 @@ def value_today(conn, sales: list[Sale], params: Params) -> dict:
 
 def run(database_url: str) -> dict:
     with connect(database_url) as conn:
+        # One valuation at a time: a flag can ask for one while the weekly refresh is running another.
+        conn.execute("select pg_advisory_lock(7310)")
         settings = _settings(conn)
         params = Params(
             half_life_years=float(settings.get("comp_half_life_years", 1.5)),
@@ -172,5 +211,5 @@ def run(database_url: str) -> dict:
         sales = load_sales(conn)
         result = backtest(conn, sales, params, int(settings.get("backtest_lag_days", 120)),
                           float(settings.get("gate_median_error", 0.07)))
-        result["today"] = value_today(conn, sales, params)
+        result["today"] = value_today(conn, sales, params, result["range_half_width"])
     return result

@@ -21,20 +21,20 @@ export default async function LoginPage({
   return (
     <main className="flex min-h-screen items-center justify-center px-6">
       <div className="w-full max-w-[340px]">
-        <p className="mb-10 text-[22px] font-medium tracking-[-0.02em]">Serendip</p>
+        <p className="mb-10 text-[24px] font-[650] tracking-[-0.02em]">Serendip</p>
         {params.sent ? (
           <div>
             <p className="text-[15px]">Check your email.</p>
-            <p className="mt-2 text-quiet">
+            <p className="mt-2 text-slate">
               If that address has access, a sign-in link is on its way. It works once and expires in 15 minutes.
             </p>
-            <a href="/login" className="mt-8 inline-block text-quiet underline underline-offset-4 hover:text-ink">
+            <a href="/login" className="mt-8 inline-block text-slate underline underline-offset-4 hover:text-ink">
               Use a different address
             </a>
           </div>
         ) : (
           <form action={requestLink}>
-            <label htmlFor="email" className="mb-2 block text-quiet">
+            <label htmlFor="email" className="mb-2 block text-slate">
               Email
             </label>
             <input
@@ -45,12 +45,12 @@ export default async function LoginPage({
               required
               autoFocus
               placeholder="you@example.com"
-              className="h-10 w-full rounded-md border border-line bg-panel px-3 outline-none transition focus:border-ink"
+              className="h-10 w-full rounded-md border border-mortar bg-panel px-3 outline-none transition focus:border-ink"
             />
-            {error && <p className="mt-2 text-[13px] text-red-700">{error}</p>}
+            {error && <p className="mt-2 text-[13px] text-oxide">{error}</p>}
             <button
               type="submit"
-              className="mt-4 h-10 w-full rounded-md bg-ink text-paper transition hover:bg-black active:scale-[0.99]"
+              className="mt-4 h-10 w-full rounded-md bg-ink text-ground transition hover:bg-patina active:scale-[0.99]"
             >
               Send sign-in link
             </button>

@@ -1,9 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { StackingPlan, planShape, type PlanUnit } from "@/components/stacking-plan";
+import { Empty, Facts, Notice, PageHeader, Section, TablePanel } from "@/components/ui";
 import { one, query } from "@/lib/db";
-import { FLAG_LABELS, int, titleCase, usd } from "@/lib/flags";
+import { CONFIDENCE, FLAG_LABELS, SALE_REASONS, int, titleCase, usd, usdShort } from "@/lib/flags";
 import { formatDate } from "@/lib/format";
+import { firstName } from "@/lib/people";
 
 type Building = {
   id: string;
@@ -16,47 +19,49 @@ type Building = {
 };
 type Sale = {
   id: string;
+  bbl: string;
   sale_date: Date;
   unit_label: string | null;
-  floor: number | null;
   sqft: number | null;
   price: string;
   flags: string[];
   excluded: boolean;
+  user_flags: { reason: string; by: string }[] | null;
 };
-type Estimate = {
-  unit_label: string | null;
-  sqft: number | null;
-  predicted_price: string;
-  predicted_psf: string;
-  low_price: string;
-  high_price: string;
-  confidence: string;
-  n_comps: number;
-};
+type Unit = PlanUnit & { low_price: string | null; high_price: string | null; confidence: string | null };
 
-export default async function BuildingPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function BuildingPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ flagged?: string }>;
+}) {
   const { id } = await params;
+  const { flagged } = await searchParams;
   if (!/^\d+$/.test(id)) notFound();
   const b = await one<Building>(
     "select id::text, address, neighborhood, year_built, stories, residential_units, legal_use_note from buildings where id = $1",
     [id],
   );
   if (!b) notFound();
-  const [sales, estimates, stats] = await Promise.all([
+  const [sales, units, stats] = await Promise.all([
     query<Sale>(
-      `select s.id::text, s.sale_date, u.unit_label, u.floor, u.sqft::float as sqft, s.price, s.flags, s.excluded
+      `select s.id::text, s.bbl, s.sale_date, u.unit_label, u.sqft::float as sqft, s.price, s.flags, s.excluded,
+              (select json_agg(json_build_object('reason', f.reason, 'by', f.created_by))
+                 from flags f where f.sale_id = s.id and f.closed_at is null) as user_flags
        from sales s join units u on u.bbl = s.bbl
        where u.building_id = $1 and s.sale_date > current_date - interval '10 years'
        order by s.sale_date desc`,
       [id],
     ),
-    query<Estimate>(
-      `select u.unit_label, u.sqft::float as sqft, p.predicted_price, p.predicted_psf, p.low_price, p.high_price,
-              p.confidence, p.n_comps
-       from predictions p join units u on u.bbl = p.bbl
-       where p.kind = 'live' and u.building_id = $1
-       order by u.floor nulls last, u.unit_label`,
+    query<Unit>(
+      `select u.bbl, u.unit_label, u.floor, u.line, u.sqft::float as sqft,
+              p.predicted_price, p.predicted_psf, p.low_price, p.high_price, p.confidence,
+              (select count(*)::int from flags f where f.bbl = u.bbl and f.kind = 'unit' and f.closed_at is null) as open_flags
+       from units u left join predictions p on p.bbl = u.bbl and p.kind = 'live'
+       where u.building_id = $1
+       order by u.floor nulls last, u.line nulls last, u.unit_label`,
       [id],
     ),
     one<{ median_psf: number | null; sales_3y: number }>(
@@ -68,105 +73,197 @@ export default async function BuildingPage({ params }: { params: Promise<{ id: s
       [id],
     ),
   ]);
+  const valued = units.rows.filter((u) => u.predicted_price);
+  const cutoff = new Date();
+  cutoff.setFullYear(cutoff.getFullYear() - 3);
+  const recent = sales.rows.filter((s) => new Date(s.sale_date) >= cutoff);
+  const older = sales.rows.filter((s) => new Date(s.sale_date) < cutoff);
+  const hasPlan = planShape(units.rows) != null;
 
   return (
     <div>
-      <Link href="/buildings" className="text-quiet transition hover:text-ink">
-        ← Buildings
-      </Link>
-      <h1 className="mt-4 text-[22px] font-medium tracking-[-0.02em]">{titleCase(b.address)}</h1>
-      <p className="mt-1 text-quiet">
-        {b.neighborhood} · {b.year_built ? `built ${b.year_built}` : "year unknown"}
-        {b.stories ? ` · ${Math.round(Number(b.stories))} floors` : ""} · {b.residential_units} residential units
-      </p>
-      {b.legal_use_note && <p className="mt-2 text-[13px] text-red-700">{b.legal_use_note}</p>}
+      <PageHeader title={titleCase(b.address)} crumbs={[{ href: "/buildings", label: "Buildings" }]} />
 
-      <div className="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <Stat label="Resale $/sf, last 2 years" value={stats?.median_psf ? usd(stats.median_psf) : "—"} />
-        <Stat label="Usable sales, last 3 years" value={String(stats?.sales_3y ?? 0)} />
-        <Stat label="Units valued today" value={`${estimates.rows.length} of ${b.residential_units}`} />
-      </div>
-
-      <h2 className="mt-12 mb-3 text-[13px] text-quiet">Sales, last 10 years</h2>
-      <div className="overflow-hidden rounded-xl border border-line bg-panel">
-        <table className="w-full table-fixed text-left">
-          <thead className="border-b border-line text-[12px] text-quiet">
-            <tr>
-              <th className="w-[130px] px-5 py-3 font-normal">Closed</th>
-              <th className="w-[90px] px-5 py-3 font-normal">Unit</th>
-              <th className="w-[90px] px-5 py-3 text-right font-normal">Sq ft</th>
-              <th className="w-[140px] px-5 py-3 text-right font-normal">Price</th>
-              <th className="w-[100px] px-5 py-3 text-right font-normal">$/sf</th>
-              <th className="px-5 py-3 font-normal">Notes</th>
-            </tr>
-          </thead>
-          <tbody>
-            {sales.rows.map((s) => (
-              <tr key={s.id} className={`border-b border-line last:border-0 ${s.excluded ? "text-faint" : ""}`}>
-                <td className="num whitespace-nowrap px-5 py-2.5">{formatDate(s.sale_date)}</td>
-                <td className="truncate px-5 py-2.5">{s.unit_label ?? "—"}</td>
-                <td className="num px-5 py-2.5 text-right">{int(s.sqft)}</td>
-                <td className="num px-5 py-2.5 text-right">{usd(s.price)}</td>
-                <td className="num px-5 py-2.5 text-right">{s.sqft ? usd(Number(s.price) / s.sqft) : "—"}</td>
-                <td className="truncate px-5 py-2.5 text-[12.5px]">
-                  {s.excluded && <span>Excluded: </span>}
-                  {s.flags.map((f) => FLAG_LABELS[f] ?? f).join(" · ")}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      <h2 className="mt-12 mb-1 text-[13px] text-quiet">Estimated values today</h2>
-      <p className="mb-3 text-[12px] text-faint">
-        From same-building sales only. Condition isn't in city records, so a renovated unit can be worth more than this.
-      </p>
-      {estimates.rows.length === 0 ? (
-        <p className="rounded-xl border border-line bg-panel px-5 py-6 text-quiet">
-          Not enough recent sales in this building to value its units.
-        </p>
-      ) : (
-        <div className="overflow-hidden rounded-xl border border-line bg-panel">
-          <table className="w-full table-fixed text-left">
-            <thead className="border-b border-line text-[12px] text-quiet">
-              <tr>
-                <th className="w-[90px] px-5 py-3 font-normal">Unit</th>
-                <th className="w-[90px] px-5 py-3 text-right font-normal">Sq ft</th>
-                <th className="w-[140px] px-5 py-3 text-right font-normal">Estimate</th>
-                <th className="w-[100px] px-5 py-3 text-right font-normal">$/sf</th>
-                <th className="px-5 py-3 text-right font-normal">Range</th>
-                <th className="w-[160px] px-5 py-3 font-normal">Confidence</th>
-              </tr>
-            </thead>
-            <tbody>
-              {estimates.rows.map((e, i) => (
-                <tr key={i} className="border-b border-line last:border-0">
-                  <td className="truncate px-5 py-2.5">{e.unit_label ?? "—"}</td>
-                  <td className="num px-5 py-2.5 text-right">{int(e.sqft)}</td>
-                  <td className="num px-5 py-2.5 text-right">{usd(e.predicted_price)}</td>
-                  <td className="num px-5 py-2.5 text-right">{usd(e.predicted_psf)}</td>
-                  <td className="num px-5 py-2.5 text-right text-quiet">
-                    {usd(e.low_price)} – {usd(e.high_price)}
-                  </td>
-                  <td className="px-5 py-2.5 text-[12.5px]">
-                    {e.confidence} · {e.n_comps} sales
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <Facts
+        className="mt-6"
+        items={[
+          { label: "Neighborhood", value: b.neighborhood },
+          { label: "Built", value: b.year_built ?? "Unknown" },
+          { label: "Floors", value: b.stories ? Math.round(Number(b.stories)) : "—" },
+          { label: "Units", value: int(b.residential_units), note: `${int(valued.length)} with an estimate` },
+          {
+            label: "Typical $/sq ft",
+            value: stats?.median_psf ? usd(stats.median_psf) : "—",
+            note: "Resales, last 2 years",
+          },
+          { label: "Sales, last 3 years", value: int(stats?.sales_3y ?? 0), note: "Counted toward estimates" },
+        ]}
+      />
+      {b.legal_use_note && (
+        <div className="mt-4">
+          <Notice tone="warn">{b.legal_use_note}</Notice>
         </div>
       )}
+      {flagged === "sale" && (
+        <div className="mt-4">
+          <Notice>
+            Flag saved. If it takes the sale out, the estimates here update within about five minutes.
+          </Notice>
+        </div>
+      )}
+
+      <Section
+        title="Estimated value today"
+        note="What each unit would likely sell for now, worked out from this building's own sales. Open a unit to see the sales behind its estimate, or to flag it."
+      >
+        {valued.length === 0 ? (
+          <Empty title="No estimates for this building yet">
+            It needs at least three sales in the last three years that count. Estimates appear after the weekly
+            refresh once it has them.
+          </Empty>
+        ) : (
+          <>
+            {hasPlan && <StackingPlan units={units.rows} />}
+            {hasPlan ? (
+              <details className="mt-5">
+                <summary className="cursor-pointer text-[14px] font-medium text-patina">
+                  All {units.rows.length} units as a list
+                </summary>
+                <div className="mt-3">
+                  <UnitList units={units.rows} />
+                </div>
+              </details>
+            ) : (
+              <UnitList units={units.rows} />
+            )}
+          </>
+        )}
+      </Section>
+
+      <Section
+        id="sales"
+        title="Sales"
+        note="From city deed records, last three years first. A sale marked Not used doesn't count toward estimates. If a sale looks wrong to you, flag it."
+      >
+        {sales.rows.length === 0 ? (
+          <Empty title="No recorded sales in the last 10 years" />
+        ) : (
+          <>
+            {recent.length > 0 ? (
+              <SalesTable rows={recent} buildingId={b.id} />
+            ) : (
+              <p className="text-slate">No sales in the last three years.</p>
+            )}
+            {older.length > 0 && (
+              <details className="mt-4">
+                <summary className="cursor-pointer text-[14px] font-medium text-patina">
+                  {older.length} older sales, back to {formatDate(older[older.length - 1].sale_date).slice(-4)}
+                </summary>
+                <div className="mt-3">
+                  <SalesTable rows={older} buildingId={b.id} />
+                </div>
+              </details>
+            )}
+          </>
+        )}
+      </Section>
     </div>
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function UnitList({ units }: { units: Unit[] }) {
   return (
-    <div className="rounded-xl border border-line bg-panel px-5 py-4">
-      <p className="text-[12px] text-quiet">{label}</p>
-      <p className="num mt-1 text-[20px]">{value}</p>
-    </div>
+    <TablePanel minWidth={620} phoneMinWidth={360}>
+      <table className="data">
+        <thead>
+          <tr>
+            <th>Unit</th>
+            <th className="r wide">Sq ft</th>
+            <th className="r">Estimate</th>
+            <th className="r wide">$/sq ft</th>
+            <th className="r">Likely range</th>
+            <th className="wide">Confidence</th>
+          </tr>
+        </thead>
+        <tbody>
+          {units.map((u) => (
+            <tr key={u.bbl}>
+              <td>
+                <Link href={`/units/${u.bbl}`} className="row-link font-medium">
+                  {u.unit_label ?? "No number"}
+                </Link>
+                {u.open_flags > 0 && <span className="ml-2 text-[12px] text-slate">Flagged</span>}
+              </td>
+              <td className="r wide">{int(u.sqft)}</td>
+              <td className="r font-medium">{u.predicted_price ? usdShort(u.predicted_price) : "—"}</td>
+              <td className="r wide">{u.predicted_psf ? usd(u.predicted_psf) : "—"}</td>
+              <td className="r whitespace-nowrap text-slate">
+                {u.low_price ? `${usdShort(u.low_price)} – ${usdShort(u.high_price)}` : "—"}
+              </td>
+              <td className="wide text-slate">
+                {u.confidence ? CONFIDENCE[u.confidence]?.label.replace(" confidence", "") : "Not enough sales"}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </TablePanel>
+  );
+}
+
+function SalesTable({ rows, buildingId }: { rows: Sale[]; buildingId: string }) {
+  return (
+    <TablePanel minWidth={760} phoneMinWidth={520}>
+      <table className="data">
+        <thead>
+          <tr>
+            <th>Closed</th>
+            <th>Unit</th>
+            <th className="r wide">Sq ft</th>
+            <th className="r">Price</th>
+            <th className="r">$/sq ft</th>
+            <th>Counts?</th>
+            <th>Why</th>
+            <th>
+              <span className="sr-only">Flag</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((s) => {
+            const userOut = (s.user_flags ?? []).some((f) => f.reason === "not_market" || f.reason === "wrong_details");
+            const out = s.excluded || userOut;
+            const less = !out && (s.flags.includes("developer") || s.flags.includes("no_deed"));
+            const why = [
+              ...s.flags.map((f) => FLAG_LABELS[f] ?? f),
+              ...(s.user_flags ?? []).map((f) => `${firstName(f.by)}: ${SALE_REASONS[f.reason]?.label ?? f.reason}`),
+            ];
+            return (
+              <tr key={s.id} className={out ? "text-faint" : ""}>
+                <td className="whitespace-nowrap">{formatDate(s.sale_date)}</td>
+                <td>
+                  <Link href={`/units/${s.bbl}`} className="row-link">
+                    {s.unit_label ?? "—"}
+                  </Link>
+                </td>
+                <td className="r wide">{int(s.sqft)}</td>
+                <td className="r">{usd(s.price)}</td>
+                <td className="r">{s.sqft ? usd(Number(s.price) / s.sqft) : "—"}</td>
+                <td className="whitespace-nowrap">{out ? "Not used" : less ? "Yes, less" : "Yes"}</td>
+                <td className="text-[13px]">{why.join("; ")}</td>
+                <td className="r">
+                  <Link
+                    href={`/sales/${s.id}/flag?return=/buildings/${buildingId}`}
+                    className="text-[13px] text-patina hover:underline hover:underline-offset-2"
+                  >
+                    Flag
+                  </Link>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </TablePanel>
   );
 }

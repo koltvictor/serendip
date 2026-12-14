@@ -1,4 +1,8 @@
+import Link from "next/link";
+
+import { ButtonLink, Facts, PageHeader, Section } from "@/components/ui";
 import { one, query } from "@/lib/db";
+import { int, pct } from "@/lib/flags";
 import { formatAgo, formatBytes, formatUsd } from "@/lib/format";
 
 type Run = { job: string; status: string; finished_at: Date | null; started_at: Date; detail: Record<string, unknown> };
@@ -11,7 +15,7 @@ async function lastRun(job: string) {
 }
 
 export default async function BriefPage() {
-  const [docs, intake, backup, bar, accuracy] = await Promise.all([
+  const [docs, intake, backup, bar, accuracy, scope, openFlags] = await Promise.all([
     one<{ total: number; week: number }>(
       `select count(*)::int as total,
               count(*) filter (where received_at > now() - interval '7 days')::int as week
@@ -22,78 +26,85 @@ export default async function BriefPage() {
     query<{ key: string; value: number }>(
       "select key, value from settings where key in ('bar_min_profit_usd', 'bar_min_profit_pct')",
     ),
-    one<{ median_error: number | null; n: number | null; gate: number | null }>(
-      `select (summary->'resale'->>'median_error')::float as median_error,
-              (summary->'resale'->>'n')::int as n, (summary->>'gate')::float as gate
+    one<{ median_error: number | null; gate: number | null }>(
+      `select (summary->'resale'->>'median_error')::float as median_error, (summary->>'gate')::float as gate
        from accuracy_runs order by id desc limit 1`,
     ),
+    one<{ units: number; buildings: number }>(
+      `select count(*)::int as units, count(distinct u.building_id)::int as buildings
+       from predictions p join units u on u.bbl = p.bbl where p.kind = 'live'`,
+    ),
+    one<{ n: number }>("select count(*)::int as n from flags where closed_at is null"),
   ]);
   const setting = (key: string) => Number(bar.rows.find((r) => r.key === key)?.value ?? 0);
 
   return (
     <div>
-      <h1 className="text-[22px] font-medium tracking-[-0.02em]">Brief</h1>
-      <p className="mt-1 text-quiet">
-        Deals that clear {formatUsd(setting("bar_min_profit_usd"))} and {Math.round(setting("bar_min_profit_pct") * 100)}% net.
-      </p>
+      <PageHeader
+        title="Brief"
+        lead={`Deals that clear the bar: at least ${formatUsd(setting("bar_min_profit_usd"))} profit and ${Math.round(
+          setting("bar_min_profit_pct") * 100,
+        )}% on everything put in, after every cost.`}
+      />
 
-      <div className="mt-8 rounded-xl border border-line bg-panel px-6 py-10 text-center">
-        <p className="text-[15px]">Nothing has cleared the bar.</p>
-        <p className="mt-1 text-quiet">
-          Listings start arriving in Phase 2. Until then, the engine values units from city records.
+      <section className="mt-7 rounded-md border border-mortar bg-panel px-5 py-7 sm:px-7">
+        <p className="text-[18px] font-[600] tracking-[-0.01em]">No deals yet</p>
+        <p className="mt-1 max-w-[62ch] text-slate">
+          Listings from your saved searches start being read in the next update. Each one will be checked against
+          today&apos;s estimates for {int(scope?.units ?? 0)} units in {int(scope?.buildings ?? 0)} buildings.
         </p>
-      </div>
+        <div className="mt-5 flex flex-wrap gap-2">
+          <ButtonLink href="/buildings">Browse buildings</ButtonLink>
+          <ButtonLink href="/accuracy">How accurate the estimates are</ButtonLink>
+        </div>
+      </section>
 
-      <h2 className="mt-12 mb-3 text-[13px] text-quiet">System</h2>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-        <Stat label="Documents archived" value={String(docs?.total ?? 0)} note={`${docs?.week ?? 0} in the last 7 days`} />
-        <Stat
-          label="Last intake"
-          value={intake ? formatAgo(intake.finished_at ?? intake.started_at) : "never"}
-          note={intake ? statusNote(intake) : "The worker hasn't run yet"}
-          bad={intake?.status === "error"}
+      {(openFlags?.n ?? 0) > 0 && (
+        <p className="mt-4 text-[14.5px]">
+          <Link href="/accuracy#flags" className="font-medium text-patina hover:underline hover:underline-offset-2">
+            {openFlags?.n} open {openFlags?.n === 1 ? "flag" : "flags"}
+          </Link>{" "}
+          <span className="text-slate">on estimates or sales.</span>
+        </p>
+      )}
+
+      <Section title="Behind the scenes">
+        <Facts
+          items={[
+            {
+              label: "Emails received",
+              value: int(docs?.total ?? 0),
+              note: `${docs?.week ?? 0} in the last 7 days`,
+            },
+            {
+              label: "Mail last checked",
+              value: intake ? formatAgo(intake.finished_at ?? intake.started_at) : "Never",
+              note: intake ? statusNote(intake) : "The worker hasn't run yet",
+            },
+            {
+              label: "Last backup",
+              value: backup ? formatAgo(backup.finished_at ?? backup.started_at) : "Never",
+              note: backup
+                ? backup.status === "ok"
+                  ? formatBytes(Number(backup.detail.bytes))
+                  : statusNote(backup)
+                : "Runs nightly at 3:30 a.m. New York time",
+            },
+            {
+              label: "Typical miss",
+              value: accuracy?.median_error != null ? pct(accuracy.median_error) : "—",
+              note: accuracy?.median_error != null ? `Target ${pct(accuracy.gate ?? 0.07, 0)}` : "Runs after the city records load",
+            },
+          ]}
         />
-        <Stat
-          label="Last backup"
-          value={backup ? formatAgo(backup.finished_at ?? backup.started_at) : "never"}
-          note={
-            backup
-              ? backup.status === "ok"
-                ? formatBytes(Number(backup.detail.bytes))
-                : statusNote(backup)
-              : "Runs nightly at 3:30 ET"
-          }
-          bad={backup?.status === "error"}
-        />
-        <a href="/accuracy" className="block transition hover:opacity-80">
-          <Stat
-            label="Valuation error"
-            value={accuracy?.median_error != null ? `${(accuracy.median_error * 100).toFixed(1)}%` : "—"}
-            note={
-              accuracy?.median_error != null
-                ? `${accuracy.n} resales · target ${Math.round((accuracy.gate ?? 0.07) * 100)}%`
-                : "Runs after the city records load"
-            }
-          />
-        </a>
-      </div>
+      </Section>
     </div>
   );
 }
 
 function statusNote(run: Run): string {
-  if (run.status === "error") return String(run.detail.error ?? "Failed");
-  if (run.status === "running") return "Running";
-  if (run.job === "intake") return `${run.detail.new ?? 0} new, ${run.detail.duplicates ?? 0} duplicates`;
+  if (run.status === "error") return `Failed: ${String(run.detail.error ?? "unknown error")}`;
+  if (run.status === "running") return "Running now";
+  if (run.job === "intake") return `${run.detail.new ?? 0} new last time`;
   return "OK";
-}
-
-function Stat({ label, value, note, bad }: { label: string; value: string; note: string; bad?: boolean }) {
-  return (
-    <div className="rounded-xl border border-line bg-panel px-5 py-4">
-      <p className="text-[12px] text-quiet">{label}</p>
-      <p className="num mt-1 text-[20px]">{value}</p>
-      <p className={`mt-1 truncate text-[12px] ${bad ? "text-red-700" : "text-faint"}`}>{note}</p>
-    </div>
-  );
 }

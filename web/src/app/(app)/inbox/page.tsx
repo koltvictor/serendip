@@ -1,64 +1,74 @@
 import Link from "next/link";
 
+import { Empty, PageHeader, TablePanel } from "@/components/ui";
 import { query } from "@/lib/db";
 import { formatWhen } from "@/lib/format";
 
 type Row = {
   id: string;
   sender: string | null;
+  sender_name: string | null;
   subject: string | null;
   received_at: Date;
   parse_status: string;
 };
 
+const STATUS: Record<string, string> = { duplicate: "Duplicate", failed: "Couldn't read" };
+
 export default async function InboxPage() {
   const { rows } = await query<Row>(
-    `select id::text, sender, subject, received_at, parse_status
+    `select id::text, sender, meta->>'sender_name' as sender_name, subject, received_at, parse_status
      from documents where source = 'email'
      order by received_at desc limit 200`,
   );
 
   return (
     <div>
-      <h1 className="text-[22px] font-medium tracking-[-0.02em]">Inbox</h1>
-      <p className="mt-1 text-quiet">
-        Every email sent or forwarded to <span className="text-ink">in@serendip.gallery</span>, kept exactly as received.
-      </p>
+      <PageHeader
+        title="Inbox"
+        lead={
+          <>
+            Every email sent or forwarded to <span className="font-medium text-ink">in@serendip.gallery</span>, kept
+            exactly as it arrived. New mail shows up within five minutes.
+          </>
+        }
+      />
 
       {rows.length === 0 ? (
-        <div className="mt-8 rounded-xl border border-line bg-panel px-6 py-10 text-center">
-          <p className="text-[15px]">No emails yet.</p>
-          <p className="mt-1 text-quiet">Forward one to in@serendip.gallery. It shows up here within five minutes.</p>
+        <div className="mt-7">
+          <Empty title="No emails yet">
+            Forward a listing alert to in@serendip.gallery, or point a saved search at it.
+          </Empty>
         </div>
       ) : (
-        <div className="mt-8 overflow-hidden rounded-xl border border-line bg-panel">
-          <table className="w-full table-fixed text-left">
-            <thead className="border-b border-line text-[12px] text-quiet">
-              <tr>
-                <th className="w-[190px] px-5 py-3 font-normal">Received</th>
-                <th className="w-[240px] px-5 py-3 font-normal">From</th>
-                <th className="px-5 py-3 font-normal">Subject</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.id} className="border-b border-line last:border-0 hover:bg-paper">
-                  <td className="num whitespace-nowrap px-5 py-3 text-[13px] text-quiet">{formatWhen(row.received_at)}</td>
-                  <td className="truncate px-5 py-3">{row.sender ?? "Unknown sender"}</td>
-                  <td className="truncate px-5 py-3">
-                    <Link href={`/inbox/${row.id}`} className="hover:underline hover:underline-offset-4">
-                      {row.subject ?? "(no subject)"}
-                    </Link>
-                    {row.parse_status !== "archived" && (
-                      <span className="ml-2 rounded border border-line px-1.5 py-0.5 text-[11px] text-quiet">
-                        {row.parse_status}
-                      </span>
-                    )}
-                  </td>
+        <div className="mt-7">
+          <TablePanel minWidth={640}>
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Subject</th>
+                  <th>From</th>
+                  <th className="r">Received</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.id} className="hover:bg-ground/60">
+                    <td className="max-w-[460px]">
+                      <Link href={`/inbox/${row.id}`} className="row-link font-medium">
+                        {row.subject ?? "(no subject)"}
+                      </Link>
+                      {STATUS[row.parse_status] && (
+                        <span className="ml-2 text-[12.5px] text-slate">{STATUS[row.parse_status]}</span>
+                      )}
+                    </td>
+                    <td className="max-w-[260px] truncate text-slate">{row.sender_name ?? row.sender ?? "Unknown sender"}</td>
+                    <td className="r whitespace-nowrap text-slate">{formatWhen(row.received_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TablePanel>
         </div>
       )}
     </div>

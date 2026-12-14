@@ -28,8 +28,10 @@ from .parse import (
     UNIT_CLASSES,
     floor_and_line,
     label_from_address,
+    distinct_addresses,
     party_flags,
     scope_where,
+    street_address,
     unit_bbl,
 )
 
@@ -87,6 +89,7 @@ def fetch_sales() -> tuple[list[dict], dict[int, str]]:
                 "sale_date": _d(r["sale_date"]), "price": key[2], "source": source,
                 "building_class": r["building_class_at_time_of"],
                 "label": (r.get("apartment_number") or "").strip() or label_from_address(r.get("address")),
+                "street_address": street_address(r.get("address")),
             })
     log.info("DOF sales: %d annual, %d rolling, %d unique, %d blocks", len(annual), len(rolling), len(out), len(blocks))
     return out, blocks
@@ -114,6 +117,26 @@ def fetch_units(blocks: dict[int, str]) -> dict[str, dict]:
                 }
     log.info("DOF unit values: %d units", len(latest))
     return latest
+
+
+def fetch_billing_lots(blocks: dict[int, str]) -> dict[str, dict]:
+    """Year built and floors from each condo's billing lot (class R0); the unit lots often leave them blank."""
+    out: dict[str, dict] = {}
+    block_list = sorted(blocks)
+    for i in range(0, len(block_list), 40):
+        chunk = socrata.in_list(block_list[i:i + 40])
+        for r in socrata.rows(
+            socrata.PROPERTY_VALUES,
+            f"boro='1' AND block in({chunk}) AND period='3' AND bldg_class='R0'",
+            "condo_number,year,yrbuilt,bld_story",
+        ):
+            condo = (r.get("condo_number") or "").strip()
+            if not condo or (condo in out and int(r["year"]) <= out[condo]["fy"]):
+                continue
+            out[condo] = {"fy": int(r["year"]), "year_built": int(_num(r.get("yrbuilt"))) or None,
+                          "stories": _num(r.get("bld_story")) or None}
+    log.info("DOF billing lots: %d buildings", len(out))
+    return out
 
 
 def fetch_deeds(blocks: dict[int, str], unit_lots: set[tuple[int, int]]):
@@ -200,6 +223,7 @@ def fetch_party_flags(conn, doc_ids: set[str]) -> dict[str, dict]:
 def run(database_url: str) -> dict:
     sales, blocks = fetch_sales()
     units = fetch_units(blocks)
+    billing_lots = fetch_billing_lots(blocks)
     unit_lots = {(u["block"], u["lot"]) for u in units.values()}
     deeds_by_lot, lots_per_doc, legal_labels = fetch_deeds(blocks, unit_lots)
 
@@ -225,21 +249,33 @@ def run(database_url: str) -> dict:
         for u in units.values():
             if u["condo_number"] and u["block"] in blocks:
                 by_condo[u["condo_number"]].append(u)
+        sale_addresses: dict[str, set] = collections.defaultdict(set)
+        for s in sales:
+            if s.get("street_address"):
+                sale_addresses[s["bbl"]].add(s["street_address"])
         building_ids: dict[str, int] = {}
         for condo, us in by_condo.items():
             nb = NEIGHBORHOODS[blocks[us[0]["block"]]]
+            primary = _mode(u["address"] for u in us)
+            addresses = distinct_addresses(
+                [primary, *(u["address"] for u in us), *(a for u in us for a in sorted(sale_addresses.get(u["bbl"], ())))]
+            )
+            billing = billing_lots.get(condo, {})
             row = conn.execute(
                 """
-                insert into buildings (condo_number, address, block, neighborhood, year_built, stories, residential_units, updated_at)
-                values (%s, %s, %s, %s, %s, %s, %s, now())
+                insert into buildings (condo_number, address, addresses, block, neighborhood, year_built, stories,
+                                       residential_units, updated_at)
+                values (%s, %s, %s, %s, %s, %s, %s, %s, now())
                 on conflict (condo_number) do update set
-                  address = excluded.address, block = excluded.block, neighborhood = excluded.neighborhood,
+                  address = excluded.address, addresses = excluded.addresses, block = excluded.block,
+                  neighborhood = excluded.neighborhood,
                   year_built = excluded.year_built, stories = excluded.stories,
                   residential_units = excluded.residential_units, updated_at = now()
                 returning id
                 """,
-                (condo, _mode(u["address"] for u in us), us[0]["block"], nb, _mode(u["year_built"] for u in us),
-                 max((u["stories"] or 0) for u in us) or None, len(us)),
+                (condo, primary, addresses, us[0]["block"], nb,
+                 _mode(u["year_built"] for u in us) or billing.get("year_built"),
+                 max((u["stories"] or 0) for u in us) or billing.get("stories"), len(us)),
             ).fetchone()
             building_ids[condo] = row["id"]
 

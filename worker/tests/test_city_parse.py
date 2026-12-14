@@ -46,3 +46,20 @@ def test_scope_keeps_battery_park_city_out():
     assert "(neighborhood='FINANCIAL' AND nta in('MN0101'))" in where
     assert "(neighborhood='SOUTHBRIDGE' AND nta in('MN0101'))" in where
     assert "neighborhood='TRIBECA' AND nta in('MN0101'" not in where
+
+
+def test_street_address_drops_the_unit():
+    from serendip.city.parse import street_address
+
+    assert street_address("25 ANN STREET, 10") == "25 ANN STREET"
+    assert street_address("105  NASSAU   STREET") == "105 NASSAU STREET"
+    assert street_address(None) is None and street_address(" , 4B") is None
+
+
+def test_distinct_addresses_collapses_spellings():
+    from serendip.city.parse import address_key, distinct_addresses
+
+    assert address_key("37 East 12th Street") == address_key("37 EAST 12 STREET") == "37EAST12ST"
+    assert distinct_addresses(["10 SULLIVAN STREET", "10 SULLIVAN ST", None, "105 NASSAU STREET"]) == [
+        "10 SULLIVAN STREET", "105 NASSAU STREET"]
+    assert distinct_addresses(["10 SULLIVAN ST", "10 SULLIVAN STREET"]) == ["10 SULLIVAN STREET"]

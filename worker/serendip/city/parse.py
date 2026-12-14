@@ -36,6 +36,35 @@ NOMINAL_MAX = 10_000
 # A sale priced below 40% or above 250% of its building's median $/sf is not a usable comparable.
 OUTLIER_LOW, OUTLIER_HIGH = 0.4, 2.5
 
+def street_address(address: str | None) -> str | None:
+    """DOF sales addresses carry the unit after a comma: "25 ANN STREET, 10" -> "25 ANN STREET"."""
+    if not address:
+        return None
+    street = " ".join(address.split(",")[0].split())
+    return street.upper() or None
+
+
+def address_key(address: str | None) -> str:
+    """Same rule as the database's address_key(): "140 West St" and "140 WEST STREET" -> "140WESTST"."""
+    a = (address or "").upper()
+    a = re.sub(r"(\d+)(ST|ND|RD|TH)\b", r"\1", a)
+    a = re.sub(r"\bSTREET\b", "ST", a)
+    a = re.sub(r"\bAVENUE\b", "AVE", a)
+    return re.sub(r"[^A-Z0-9]", "", a)
+
+
+def distinct_addresses(addresses) -> list[str]:
+    """One spelling per address, first seen wins, except that the fuller spelling replaces an abbreviation."""
+    chosen: dict[str, str] = {}
+    for a in addresses:
+        if not a:
+            continue
+        k = address_key(a)
+        if k and (k not in chosen or len(a) > len(chosen[k])):
+            chosen[k] = a
+    return list(chosen.values())
+
+
 def scope_where() -> str:
     """Socrata filter for the annual sales: each DOF label only inside its own areas."""
     q = lambda v: "'" + v.replace("'", "''") + "'"

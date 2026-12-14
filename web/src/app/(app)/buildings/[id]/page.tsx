@@ -11,6 +11,7 @@ import { firstName } from "@/lib/people";
 type Building = {
   id: string;
   address: string | null;
+  addresses: string[];
   neighborhood: string;
   year_built: number | null;
   stories: number | null;
@@ -41,7 +42,7 @@ export default async function BuildingPage({
   const { flagged } = await searchParams;
   if (!/^\d+$/.test(id)) notFound();
   const b = await one<Building>(
-    "select id::text, address, neighborhood, year_built, stories, residential_units, legal_use_note from buildings where id = $1",
+    "select id::text, address, addresses, neighborhood, year_built, stories, residential_units, legal_use_note from buildings where id = $1",
     [id],
   );
   if (!b) notFound();
@@ -65,9 +66,10 @@ export default async function BuildingPage({
       [id],
     ),
     one<{ median_psf: number | null; sales_3y: number }>(
-      `select percentile_cont(0.5) within group (order by s.price / u.sqft)
-                filter (where not s.excluded and u.sqft > 0 and s.sale_date > current_date - interval '2 years'
-                        and not ('developer' = any(s.flags) or 'no_deed' = any(s.flags))) as median_psf,
+      `select case when count(*) filter (where not s.excluded and u.sqft > 0 and s.sale_date > current_date - interval '2 years'
+                        and not ('developer' = any(s.flags) or 'no_deed' = any(s.flags))) >= 3
+                   then percentile_cont(0.5) within group (order by s.price / u.sqft) filter (where not s.excluded and u.sqft > 0 and s.sale_date > current_date - interval '2 years'
+                        and not ('developer' = any(s.flags) or 'no_deed' = any(s.flags))) end as median_psf,
               count(*) filter (where not s.excluded and s.sale_date > current_date - interval '3 years')::int as sales_3y
        from sales s join units u on u.bbl = s.bbl where u.building_id = $1`,
       [id],
@@ -82,7 +84,15 @@ export default async function BuildingPage({
 
   return (
     <div>
-      <PageHeader title={titleCase(b.address)} crumbs={[{ href: "/buildings", label: "Buildings" }]} />
+      <PageHeader
+        title={titleCase(b.address)}
+        lead={
+          b.addresses.filter((a) => a !== b.address).length > 0
+            ? `Also ${b.addresses.filter((a) => a !== b.address).map(titleCase).join(", ")}`
+            : undefined
+        }
+        crumbs={[{ href: "/buildings", label: "Buildings" }]}
+      />
 
       <Facts
         className="mt-6"
@@ -94,7 +104,7 @@ export default async function BuildingPage({
           {
             label: "Typical $/sq ft",
             value: stats?.median_psf ? usd(stats.median_psf) : "—",
-            note: "Resales, last 2 years",
+            note: stats?.median_psf ? "Resales, last 2 years" : "Needs 3 resales in 2 years",
           },
           { label: "Sales, last 3 years", value: int(stats?.sales_3y ?? 0), note: "Counted toward estimates" },
         ]}

@@ -36,3 +36,13 @@ def test_party_flags_referee_and_developer_key():
     b = party_flags([{"name": "Charlton Owner, L.L.C."}], [{"name": "DOE, JANE"}])
     assert a["grantor_keys"] and a["grantor_keys"] != [] and not a["same_party"]
     assert b["grantor_keys"]  # entity detected despite punctuation
+
+
+def test_scope_keeps_battery_park_city_out():
+    from serendip.city.parse import scope_where
+
+    where = scope_where()
+    assert "(neighborhood='TRIBECA' AND nta in('MN0102'))" in where
+    assert "(neighborhood='FINANCIAL' AND nta in('MN0101'))" in where
+    assert "(neighborhood='SOUTHBRIDGE' AND nta in('MN0101'))" in where
+    assert "neighborhood='TRIBECA' AND nta in('MN0101'" not in where

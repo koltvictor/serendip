@@ -11,7 +11,7 @@ export const FLAG_LABELS: Record<string, string> = {
   outlier: "Price far outside the building's range",
 };
 
-export const NEIGHBORHOODS = ["TriBeCa", "SoHo", "West Village", "Greenwich Village & NoHo"];
+export const NEIGHBORHOODS = ["TriBeCa", "SoHo", "West Village", "Greenwich Village & NoHo", "Financial District"];
 
 export function pct(n: number | null | undefined, digits = 1): string {
   if (n == null || Number.isNaN(n)) return "—";

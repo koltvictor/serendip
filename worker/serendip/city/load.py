@@ -23,13 +23,13 @@ from .parse import (
     EXCLUDING,
     NEIGHBORHOODS,
     NOMINAL_MAX,
-    NTAS,
     OUTLIER_HIGH,
     OUTLIER_LOW,
     UNIT_CLASSES,
     floor_and_line,
     label_from_address,
     party_flags,
+    scope_where,
     unit_bbl,
 )
 
@@ -59,7 +59,7 @@ def fetch_sales() -> tuple[list[dict], dict[int, str]]:
     cls = socrata.in_list(UNIT_CLASSES)
     annual = list(socrata.rows(
         socrata.SALES_ANNUAL,
-        f"borough='1' AND neighborhood in({nb}) AND nta in({socrata.in_list(NTAS)}) AND building_class_at_time_of in({cls})",
+        f"borough='1' AND ({scope_where()}) AND building_class_at_time_of in({cls})",
         "block,lot,neighborhood,apartment_number,address,building_class_at_time_of,sale_price,sale_date",
     ))
     block_nb: dict[int, collections.Counter] = collections.defaultdict(collections.Counter)

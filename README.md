@@ -4,7 +4,7 @@ Private deal engine for the three of us. Version 1 finds downtown Manhattan cond
 
 **Phase 0** signs you in, archives every email sent to `in@serendip.gallery`, backs up the database nightly, and shows the system's health.
 
-**Phase 1** loads city records for the four neighborhoods every Sunday, cleans them, values every condo unit from same-building sales, and grades that valuation against recorded sales (Buildings and Accuracy pages).
+**Phase 1** loads city records for the five neighborhoods every Sunday, cleans them, values every condo unit from same-building sales, and grades that valuation against recorded sales (Buildings and Accuracy pages).
 
 ## Layout
 
@@ -66,7 +66,7 @@ Run a single job any time: `python -m serendip.main once intake|backup|housekeep
 
 Sources, all on NYC Open Data (data.cityofnewyork.us): DOF annualized and rolling sales, DOF property values (each condo unit's square footage and assessed value), and ACRIS deeds, lots and parties.
 
-- **Scope:** condo units in DOF's TriBeCa, SoHo, Greenwich Village-West and Greenwich Village-Central neighborhoods, limited to the city's matching 2020 neighborhood areas, which keeps Battery Park City out. NoHo sits inside Greenwich Village-Central. Condop apartments wait for listing data: public records have no square footage or deeds for them.
+- **Scope:** condo units in DOF's TriBeCa, SoHo, Greenwich Village-West, Greenwich Village-Central, Financial and Southbridge neighborhoods, each limited to its own 2020 neighborhood areas, which keeps Battery Park City out. NoHo sits inside Greenwich Village-Central; Southbridge is the Seaport blocks, shown as part of the Financial District. Condop apartments wait for listing data: public records have no square footage or deeds for them.
 - **Cleaning:** sales are excluded for a nominal price, a partial interest, a deed covering several lots, a correction deed, the same party on both sides, a foreclosure, or a price outside 40–250% of the building's median $/sf. Developer and executor sales are kept and flagged.
 - **Privacy:** party names and addresses are reduced to flags on the way in and never stored.
 - **Valuation:** same-building comparables, weighted by recency and similarity, read two ways ($/sf with floor and size adjustments, and price relative to the city's assessed value) and averaged. Fewer than 3 recent comparables means no score.

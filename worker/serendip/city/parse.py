@@ -5,15 +5,25 @@ from __future__ import annotations
 import hashlib
 import re
 
-# Version 1 scope. DOF's neighborhood labels, limited to the city's 2020 neighborhood
-# areas so that DOF's "TRIBECA" doesn't pull in Battery Park City (ground leases).
+# Version 1 scope. DOF's neighborhood labels, each limited to its own 2020 neighborhood
+# areas so that DOF's "TRIBECA" doesn't pull in Battery Park City (MN0101; ground leases).
+# DOF files the Seaport blocks (105 Nassau, 111 Fulton, Beekman) as SOUTHBRIDGE.
 NEIGHBORHOODS = {
     "TRIBECA": "TriBeCa",
     "SOHO": "SoHo",
     "GREENWICH VILLAGE-WEST": "West Village",
     "GREENWICH VILLAGE-CENTRAL": "Greenwich Village & NoHo",
+    "FINANCIAL": "Financial District",
+    "SOUTHBRIDGE": "Financial District",
 }
-NTAS = ("MN0102", "MN0201", "MN0202", "MN0203")
+NTAS = {
+    "TRIBECA": ("MN0102",),
+    "SOHO": ("MN0102", "MN0201"),
+    "GREENWICH VILLAGE-WEST": ("MN0203",),
+    "GREENWICH VILLAGE-CENTRAL": ("MN0202",),
+    "FINANCIAL": ("MN0101",),
+    "SOUTHBRIDGE": ("MN0101",),
+}
 # Residential condo units. Condop apartments (R9) have no unit square footage or deeds
 # in public data, so they wait for listing data in Phase 2.
 UNIT_CLASSES = ("R4", "R1", "R2", "R8", "R6", "RR")
@@ -25,6 +35,14 @@ EXCLUDING = ("nominal", "partial", "multi_lot", "correction", "same_party", "ref
 NOMINAL_MAX = 10_000
 # A sale priced below 40% or above 250% of its building's median $/sf is not a usable comparable.
 OUTLIER_LOW, OUTLIER_HIGH = 0.4, 2.5
+
+def scope_where() -> str:
+    """Socrata filter for the annual sales: each DOF label only inside its own areas."""
+    q = lambda v: "'" + v.replace("'", "''") + "'"
+    return " OR ".join(
+        f"(neighborhood={q(nb)} AND nta in({','.join(q(a) for a in NTAS[nb])}))" for nb in NEIGHBORHOODS
+    )
+
 
 _ENTITY = re.compile(r"\b(LLC|L L C|INC|CORP|CORPORATION|TRUST|LP|L P|LLP|COMPANY|PARTNERS|PARTNERSHIP|ASSOCIATES|BANK|HOLDINGS|FUND|REALTY|DEVELOPMENT|OWNER|VENTURES)\b")
 _EXECUTOR = re.compile(r"ESTATE OF|EXECUT|ADMINISTRAT|DECEASED|\bDEC'?D\b")

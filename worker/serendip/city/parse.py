@@ -7,9 +7,13 @@ import re
 
 # Version 1 scope. DOF's neighborhood labels, each limited to its own 2020 neighborhood
 # areas so that DOF's "TRIBECA" doesn't pull in Battery Park City (MN0101; ground leases).
-# DOF files the Seaport blocks (105 Nassau, 111 Fulton, Beekman) as SOUTHBRIDGE.
+# DOF files the Seaport blocks (105 Nassau, 111 Fulton, Beekman) as SOUTHBRIDGE, and much of TriBeCa
+# as CIVIC CENTER (56 and 108 Leonard, 12 Warren, 65 Worth, 30 Park Place) or, between Broadway and
+# Lafayette, CHINATOWN (372 Broadway, 77 and 81 White). Inside TriBeCa's area (MN0102) both are TriBeCa.
 NEIGHBORHOODS = {
     "TRIBECA": "TriBeCa",
+    "CIVIC CENTER": "TriBeCa",
+    "CHINATOWN": "TriBeCa",
     "SOHO": "SoHo",
     "GREENWICH VILLAGE-WEST": "West Village",
     "GREENWICH VILLAGE-CENTRAL": "Greenwich Village & NoHo",
@@ -18,6 +22,8 @@ NEIGHBORHOODS = {
 }
 NTAS = {
     "TRIBECA": ("MN0102",),
+    "CIVIC CENTER": ("MN0102",),
+    "CHINATOWN": ("MN0102",),
     "SOHO": ("MN0102", "MN0201"),
     "GREENWICH VILLAGE-WEST": ("MN0203",),
     "GREENWICH VILLAGE-CENTRAL": ("MN0202",),

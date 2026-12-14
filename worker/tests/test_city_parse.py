@@ -120,3 +120,12 @@ def test_shops_and_parking_are_not_residential():
     assert "R8" not in UNIT_CLASSES and "RR" not in UNIT_CLASSES and "R4" in UNIT_CLASSES
     assert all(NON_RESIDENTIAL_LABEL.match(x) for x in ("COMM", "Retail 1", "PARKING", "CF"))
     assert not any(NON_RESIDENTIAL_LABEL.match(x) for x in ("12C", "PHA", "4F", "CANAL"))
+
+
+def test_scope_takes_tribeca_filed_under_other_labels_only_inside_tribeca():
+    from serendip.city.parse import NEIGHBORHOODS, scope_where
+    w = scope_where()
+    assert "(neighborhood='CIVIC CENTER' AND nta in('MN0102'))" in w
+    assert "(neighborhood='CHINATOWN' AND nta in('MN0102'))" in w
+    assert NEIGHBORHOODS["CIVIC CENTER"] == NEIGHBORHOODS["CHINATOWN"] == "TriBeCa"
+    assert "LITTLE ITALY" not in NEIGHBORHOODS

@@ -54,6 +54,14 @@ export const GLOSSARY = {
     "The building is in our records, but this unit can't be estimated: its number isn't in the city's records, or the building has too few recent sales.",
   listed: "When the first alert for this listing arrived. Days on the market count from here.",
   sites: "Which saved-search alerts have shown this listing. Each link opens the listing on that site.",
+  sold: "Listings whose unit had a deed or a city sale recorded after it was listed. Deeds show up within days of closing; the city's sale list follows weeks later with the checked price.",
+  sold_vs_asking:
+    "How far the sale price came in below or above the asking price on the day it sold. This is what the deal math will assume we can negotiate.",
+  sold_vs_estimate:
+    "The sale price against our estimate while the unit was listed. The estimate is saved at listing time, because once the sale is recorded the live estimate includes it.",
+  days_on_market: "From the first alert to the deed (sold) or to the last alert (withdrawn). The middle one is shown.",
+  withdrawn:
+    "Still showing as for sale, but no new alert and no recorded sale for the number of days in Settings (135 to start), or a site said it came off the market.",
   for_sale_now: "Listings from your saved searches still on the market, as far as the alerts show.",
   new_this_week: "Listings whose first alert arrived in the last seven days.",
   grid: "Each cell is a unit, laid out by floor and line. The number is its estimated price per square foot. Darker means pricier than the building's typical unit.",

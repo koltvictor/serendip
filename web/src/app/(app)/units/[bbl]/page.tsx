@@ -6,7 +6,7 @@ import { closeFlag, flagUnit } from "@/app/(app)/flags/actions";
 import { SignalList, type Signal, type SignalGrade } from "@/components/signals";
 import { SiteLinks, VerdictLabel } from "@/components/listing";
 import { Empty, Facts, Notice, PageHeader, Section, TablePanel } from "@/components/ui";
-import { LISTING_SELECT, type ListingRow, gapWords, loadBars, verdict } from "@/lib/listings";
+import { LISTING_SELECT, type ListingRow, daysListed, gapWords, loadBars, verdict } from "@/lib/listings";
 import { one, query } from "@/lib/db";
 import { CONFIDENCE, FLAG_LABELS, SALE_REASONS, UNIT_REASONS, int, titleCase, unitName, usd, usdShort } from "@/lib/flags";
 import { formatDate, formatWhen } from "@/lib/format";
@@ -424,19 +424,52 @@ const STATUS_WORDS: Record<string, string> = {
   active: "For sale now",
   in_contract: "In contract",
   sold: "Sold",
-  off_market: "Taken off the market",
+  off_market: "Withdrawn from the market",
+};
+
+const ENDED_BY: Record<string, string> = {
+  deed: "a deed recorded with the city",
+  city_sale: "the city's sale records",
+  alert: "a listing alert",
+  quiet: `no new alert and no recorded sale for months`,
 };
 
 /** What the saved-search alerts say about this unit being on the market. */
 function ForSale({ l, bars }: { l: ListingRow; bars: Awaited<ReturnType<typeof loadBars>> }) {
   const v = verdict(l, bars);
   const cut = l.first_price != null && l.ask_price != null && l.ask_price < l.first_price;
+  const ended = l.status === "sold" || l.status === "off_market";
+  const soldVs = (base: number | null) => (l.sold_price != null && base ? gapWords(1 - l.sold_price / base) : "—");
   return (
     <Section
       id="listing"
       title={STATUS_WORDS[l.status] ?? "Listed"}
-      note="From your saved-search alerts. Each site link opens the listing there."
+      note={
+        ended
+          ? `Ended ${formatDate(l.ended_on)}, going by ${ENDED_BY[l.ended_reason ?? "alert"]}. Listed from ${formatDate(l.first_seen)}.`
+          : "From your saved-search alerts. Each site link opens the listing there."
+      }
     >
+      {l.status === "sold" ? (
+        <Facts
+          items={[
+            { label: "Last asking", help: "asking", value: usdShort(l.ask_at_sale ?? l.ask_price) },
+            {
+              label: "Sold for",
+              help: "sold",
+              value: l.sold_price != null ? usdShort(l.sold_price) : "Not published yet",
+              note: l.sold_price != null ? `${soldVs(l.ask_at_sale)} asking` : "The city publishes the price within weeks",
+            },
+            {
+              label: "Against estimate",
+              help: "sold_vs_estimate",
+              value: soldVs(l.estimate_at_listing),
+              note: l.estimate_at_listing != null ? `Estimate while listed: ${usdShort(l.estimate_at_listing)}` : "No estimate while listed",
+            },
+            { label: "Days on the market", help: "days_on_market", value: int(daysListed(l)) },
+          ]}
+        />
+      ) : (
       <Facts
         items={[
           {
@@ -447,9 +480,12 @@ function ForSale({ l, bars }: { l: ListingRow; bars: Awaited<ReturnType<typeof l
           },
           { label: "Against estimate", help: "against_estimate", value: gapWords(v.gap), note: v.detail },
           { label: "Verdict", help: "verdict", value: <VerdictLabel v={v} /> },
-          { label: "Listed", help: "listed", value: formatDate(l.first_seen), note: daysSince(l.first_seen) },
+          ended
+            ? { label: "Days listed", help: "days_on_market", value: int(daysListed(l)), note: `Last alert ${formatDate(l.last_seen)}` }
+            : { label: "Listed", help: "listed", value: formatDate(l.first_seen), note: daysSince(l.first_seen) },
         ]}
       />
+      )}
       <p className="mt-3 text-[14.5px]">
         <span className="text-slate">On </span>
         <SiteLinks sources={l.sources} />

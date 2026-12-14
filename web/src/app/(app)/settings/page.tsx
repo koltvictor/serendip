@@ -19,6 +19,7 @@ const GROUPS: { title: string; note: string; keys: string[] }[] = [
       "renovation_cushion",
       "near_miss_band",
       "list_a_error_multiple",
+      "listing_quiet_days",
     ],
   },
   {

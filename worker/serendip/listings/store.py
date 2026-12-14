@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 
 from ..city.parse import address_key
 from ..db import connect
+from . import outcomes
 from .read import READER_VERSION, SITES, read_alert, unit_key
 
 log = logging.getLogger("serendip.listings")
@@ -90,6 +91,7 @@ def run(database_url: str, storage, reread_failed: bool = False) -> dict:
         for key in touched:
             refresh(conn, key)
         counts["matched"] = match_all(conn)
+        counts.update(outcomes.apply(conn))
         conn.commit()
     return counts
 
@@ -135,14 +137,14 @@ def refresh(conn, key: str) -> None:
                      "id": o.get("source_id") or site.get("id")})
     conn.execute(
         """insert into listings (key, street_address, unit_label, ask_price, first_price, beds, baths, sqft, home_type,
-                                 status, first_seen, last_seen, price_changed_at, sources, history, updated_at)
+                                 status, alert_status, first_seen, last_seen, price_changed_at, sources, history, updated_at)
            values (%(key)s, %(street)s, %(unit)s, %(ask)s, %(first)s, %(beds)s, %(baths)s, %(sqft)s, %(home_type)s,
-                   %(status)s, %(first_seen)s, %(last_seen)s, %(changed)s, %(sources)s, %(history)s, now())
+                   %(status)s, %(status)s, %(first_seen)s, %(last_seen)s, %(changed)s, %(sources)s, %(history)s, now())
            on conflict (key) do update set
              street_address = excluded.street_address, unit_label = excluded.unit_label,
              ask_price = excluded.ask_price, first_price = excluded.first_price, beds = excluded.beds,
              baths = excluded.baths, sqft = excluded.sqft, home_type = excluded.home_type,
-             status = excluded.status, first_seen = excluded.first_seen, last_seen = excluded.last_seen,
+             alert_status = excluded.alert_status, first_seen = excluded.first_seen, last_seen = excluded.last_seen,
              price_changed_at = excluded.price_changed_at, sources = excluded.sources,
              history = excluded.history, updated_at = now()""",
         {

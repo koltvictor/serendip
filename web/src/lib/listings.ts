@@ -22,6 +22,11 @@ export type ListingRow = {
   first_seen: Date;
   last_seen: Date;
   price_changed_at: Date | null;
+  ended_on: Date | null;
+  ended_reason: "deed" | "city_sale" | "alert" | "quiet" | null;
+  sold_price: number | null;
+  ask_at_sale: number | null;
+  estimate_at_listing: number | null;
   sources: Record<string, { url?: string; id?: string; first_seen?: string; last_seen?: string }>;
   history: { at: string; price: number; source: string }[];
   predicted_price: number | null;
@@ -36,6 +41,7 @@ export const LISTING_SELECT = `
          b.neighborhood, u.unit_label as city_unit_label, u.sqft::float as city_sqft,
          l.ask_price::float, l.first_price::float, l.beds::float, l.baths::float, l.sqft, l.status,
          l.first_seen, l.last_seen, l.price_changed_at, l.sources, l.history,
+         l.ended_on, l.ended_reason, l.sold_price::float, l.ask_at_sale::float, l.estimate_at_listing::float,
          p.predicted_price::float, p.low_price::float, p.high_price::float, p.confidence, p.method
   from listings l
   left join buildings b on b.id = l.building_id
@@ -43,7 +49,15 @@ export const LISTING_SELECT = `
   left join predictions p on p.kind = 'live' and p.subject_kind = 'unit' and p.subject_id = l.bbl`;
 
 /** The cheap bar for each kind of estimate, from the latest accuracy test and the settings. */
-export type Bars = { comps: number | null; rough: number | null; near: number; multiple: number; min: number; max: number };
+export type Bars = {
+  comps: number | null;
+  rough: number | null;
+  near: number;
+  multiple: number;
+  min: number;
+  max: number;
+  quietDays: number;
+};
 
 export async function loadBars(): Promise<Bars> {
   const [run, settings] = await Promise.all([
@@ -53,7 +67,7 @@ export async function loadBars(): Promise<Bars> {
     ),
     query<{ key: string; value: number }>(
       `select key, value from settings
-       where key in ('list_a_error_multiple', 'near_miss_band', 'price_min_usd', 'price_max_usd')`,
+       where key in ('list_a_error_multiple', 'near_miss_band', 'price_min_usd', 'price_max_usd', 'listing_quiet_days')`,
     ),
   ]);
   const s = (key: string, fallback: number) => Number(settings.rows.find((r) => r.key === key)?.value ?? fallback);
@@ -65,6 +79,7 @@ export async function loadBars(): Promise<Bars> {
     multiple,
     min: s("price_min_usd", 0),
     max: s("price_max_usd", Infinity),
+    quietDays: s("listing_quiet_days", 135),
   };
 }
 
@@ -158,4 +173,10 @@ export function sortListings(rows: ListingRow[], bars: Bars) {
       if (a.v.gap != null && b.v.gap != null) return b.v.gap - a.v.gap;
       return new Date(b.l.first_seen).getTime() - new Date(a.l.first_seen).getTime();
     });
+}
+
+/** Days from the first alert to the sale, the last alert of a withdrawn listing, or today. */
+export function daysListed(l: Pick<ListingRow, "first_seen" | "ended_on" | "status" | "last_seen">): number {
+  const end = l.ended_on ?? (l.status === "active" || l.status === "in_contract" ? new Date() : l.last_seen);
+  return Math.max(0, Math.round((new Date(end).getTime() - new Date(l.first_seen).getTime()) / 86_400_000));
 }

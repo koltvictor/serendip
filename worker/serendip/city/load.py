@@ -186,9 +186,10 @@ def fetch_deeds(blocks: dict[int, str], unit_lots: set[tuple[int, int]]):
 EVENT_TYPES = {"LOCC": "lien", "TOLCC": "lien_renewal", "REL": "release", "MTGE": "mortgage", "AGMT": "mortgage"}
 
 
-def fetch_events(docs_by_lot: dict, deeds_by_lot: dict) -> list[tuple]:
-    """Each unit's recorded history as (bbl, kind, date, document id): market deeds since 2003,
-    common-charge liens and releases from the last seven years, mortgages from the last twelve."""
+def fetch_events(docs_by_lot: dict, deeds_by_lot: dict, lots_per_doc: dict | None = None) -> list[tuple]:
+    """Each unit's recorded history as (bbl, kind, date, document id, amount): market deeds since 2003,
+    common-charge liens and releases from the last seven years, mortgages from the last twelve.
+    A deed's amount is kept only when the deed covers this one unit, whole; otherwise it's None."""
     wanted = {d for docs in docs_by_lot.values() for d in docs}
     today = date.today()
     found: dict[str, tuple[str, date]] = {}
@@ -204,14 +205,21 @@ def fetch_events(docs_by_lot: dict, deeds_by_lot: dict) -> list[tuple]:
     events = []
     for (block, lot), docs in docs_by_lot.items():
         bbl = unit_bbl(block, lot)
-        events += [(bbl, kind, when, d) for d in docs if d in found for kind, when in [found[d]] if when]
+        events += [(bbl, kind, when, d, None) for d in docs if d in found for kind, when in [found[d]] if when]
     for (block, lot), deeds in deeds_by_lot.items():
         bbl = unit_bbl(block, lot)
-        events += [(bbl, "deed", m["document_date"] or m["recorded_date"], d) for d, m, _part in deeds
+        events += [(bbl, "deed", m["document_date"] or m["recorded_date"], d, _single_unit_price(d, m, lots_per_doc))
+                   for d, m, _part in deeds
                    if (m["amount"] or 0) > NOMINAL_MAX and (m["document_date"] or m["recorded_date"])]
     log.info("ACRIS history: %d events (%d liens and releases, %d mortgages)", len(events),
              sum(e[1] in ("lien", "lien_renewal", "release") for e in events), sum(e[1] == "mortgage" for e in events))
     return events
+
+
+def _single_unit_price(doc_id: str, master: dict, lots_per_doc: dict | None) -> float | None:
+    whole = master.get("percent") in (None, 0, 100)
+    one_unit = lots_per_doc is not None and lots_per_doc.get(doc_id) == 1
+    return master["amount"] if whole and one_unit else None
 
 
 def match_deed(sale: dict, deeds: list) -> tuple | None:
@@ -263,7 +271,7 @@ def run(database_url: str) -> dict:
     billing_lots = fetch_billing_lots(blocks)
     unit_lots = {(u["block"], u["lot"]) for u in units.values()}
     deeds_by_lot, lots_per_doc, legal_labels, docs_by_lot = fetch_deeds(blocks, unit_lots)
-    events = fetch_events(docs_by_lot, deeds_by_lot)
+    events = fetch_events(docs_by_lot, deeds_by_lot, lots_per_doc)
 
     matched: dict[int, tuple] = {}
     for i, s in enumerate(sales):
@@ -431,7 +439,8 @@ def run(database_url: str) -> dict:
         known = {u_row[0] for u_row in unit_rows}
         conn.execute("delete from unit_events")
         conn.cursor().executemany(
-            "insert into unit_events (bbl, kind, happened_on, document_id) values (%s, %s, %s, %s) on conflict do nothing",
+            "insert into unit_events (bbl, kind, happened_on, document_id, amount) values (%s, %s, %s, %s, %s)"
+            " on conflict do nothing",
             [e for e in events if e[0] in known],
         )
         n_signals = write_signals(conn)

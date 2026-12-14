@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 
 import { ExplainProvider } from "@/components/explain";
+import { StickyHeader } from "@/components/sticky-header";
 import { requireUser } from "@/lib/auth";
 import { firstName } from "@/lib/people";
 
@@ -12,7 +13,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const explain = (await cookies()).get("serendip_explain")?.value !== "off";
   return (
     <div className="mx-auto max-w-[1120px] px-5 sm:px-8">
-      <header className="border-b border-mortar">
+      <StickyHeader>
         <div className="flex h-16 items-center justify-between gap-6">
           <div className="flex min-w-0 items-center gap-10">
             <a href="/" className="text-[17px] font-[650] tracking-[-0.02em]">
@@ -32,7 +33,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         <div className="-mx-5 overflow-x-auto px-5 pb-3 md:hidden">
           <Nav />
         </div>
-      </header>
+      </StickyHeader>
       <main className="pt-9 pb-20">
         <ExplainProvider on={explain}>{children}</ExplainProvider>
       </main>

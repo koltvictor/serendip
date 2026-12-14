@@ -70,7 +70,8 @@ export default async function BuildingPage({
                 where sg.subject_kind = 'unit' and sg.subject_id = u.bbl) as signals
        from units u left join predictions p on p.subject_id = u.bbl and p.subject_kind = 'unit' and p.kind = 'live'
        where u.building_id = $1
-       order by u.floor nulls last, u.line nulls last, u.unit_label`,
+       order by u.floor nulls last, u.line nulls last,
+                nullif(substring(u.unit_label from '^[0-9]+'), '')::int nulls last, u.unit_label`,
       [id],
     ),
     one<{ median_psf: number | null; sales_3y: number }>(
@@ -297,7 +298,7 @@ function UnitList({ units }: { units: Unit[] }) {
 
 function SalesTable({ rows, buildingId }: { rows: Sale[]; buildingId: string }) {
   return (
-    <TablePanel minWidth={760} phoneMinWidth={520}>
+    <TablePanel minWidth={720} phoneMinWidth={520}>
       <table className="data">
         <thead>
           <tr>

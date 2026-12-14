@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { Explain } from "@/components/explain";
+import { TableScroll } from "@/components/table-scroll";
 import { Empty, PageHeader, TablePanel } from "@/components/ui";
 import { query } from "@/lib/db";
 import { int } from "@/lib/flags";
@@ -137,9 +138,9 @@ function MailTable({ rows, bare = false }: { rows: Row[]; bare?: boolean }) {
   // Inside the Other emails card, which already draws the border: just let a narrow screen scroll it.
   if (bare)
     return (
-      <div className="relative overflow-x-auto">
+      <TableScroll>
         <div className="min-w-[520px]">{table}</div>
-      </div>
+      </TableScroll>
     );
-  return <TablePanel minWidth={760}>{table}</TablePanel>;
+  return <TablePanel minWidth={720} phoneMinWidth={360}>{table}</TablePanel>;
 }

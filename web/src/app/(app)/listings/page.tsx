@@ -132,7 +132,7 @@ function ForSale({ rows: raw, bars }: { rows: ListingRow[]; bars: Awaited<Return
         ]}
       />
       <div className="mt-6">
-        <TablePanel minWidth={860} phoneMinWidth={500}>
+        <TablePanel minWidth={740} phoneMinWidth={500}>
           <table className="data">
             <thead>
               <tr>
@@ -227,7 +227,7 @@ function Sold({ rows, o }: { rows: ListingRow[]; o: Outcomes | null }) {
         </p>
       ) : (
         <div className="mt-6">
-          <TablePanel minWidth={860} phoneMinWidth={500}>
+          <TablePanel minWidth={740} phoneMinWidth={500}>
             <table className="data">
               <thead>
                 <tr>
@@ -287,7 +287,7 @@ function Withdrawn({ rows, o, bars }: { rows: ListingRow[]; o: Outcomes | null; 
       />
       {rows.length > 0 && (
         <div className="mt-6">
-          <TablePanel minWidth={760} phoneMinWidth={480}>
+          <TablePanel minWidth={720} phoneMinWidth={480}>
             <table className="data">
               <thead>
                 <tr>

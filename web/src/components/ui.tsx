@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { Explain } from "@/components/explain";
+import { TableScroll } from "@/components/table-scroll";
 import type { Term } from "@/lib/glossary";
 
 export type Crumb = { href: string; label: string };
@@ -80,11 +81,11 @@ export function TablePanel({
 }) {
   const style = { "--mw": `${minWidth}px`, "--pmw": `${phoneMinWidth ?? minWidth}px` } as React.CSSProperties;
   return (
-    <div className="relative overflow-x-auto rounded-md border border-mortar bg-panel">
+    <TableScroll className="rounded-md border border-mortar bg-panel">
       <div style={style} className="min-w-(--pmw) sm:min-w-(--mw)">
         {children}
       </div>
-    </div>
+    </TableScroll>
   );
 }
 

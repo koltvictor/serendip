@@ -195,13 +195,13 @@ export default async function AccuracyPage() {
           title="Signals, tested on past sales"
           note="Each signal as it stood four months before a resale closed, against how that resale compared with its estimate. A signal stays only if units carrying it sold below their estimates more often than units in general."
         >
-          <TablePanel minWidth={560} phoneMinWidth={360}>
+          <TablePanel minWidth={560} phoneMinWidth={340}>
             <table className="data table-fixed">
               <colgroup>
                 <col />
-                <col className="w-[120px]" />
-                <col className="w-[150px]" />
-                <col className="w-[150px]" />
+                <col className="w-[120px] max-sm:w-[64px]" />
+                <col className="w-[150px] max-sm:w-[84px]" />
+                <col className="w-[150px] max-sm:w-[84px]" />
               </colgroup>
               <thead>
                 <tr>
@@ -322,14 +322,15 @@ function Breakdown({
   const keys = order ? order.filter((k) => rows[k]) : Object.keys(rows).sort((a, b) => rows[b].n - rows[a].n);
   return (
     <Section title={title} note={note}>
-      <TablePanel minWidth={560} phoneMinWidth={360}>
+      <TablePanel minWidth={560} phoneMinWidth={340}>
         <table className="data table-fixed">
           <colgroup>
             <col />
-            <col className="w-[120px]" />
-            <col className="w-[120px]" />
+            <col className="w-[120px] max-sm:w-[68px]" />
+            <col className="w-[120px] max-sm:w-[72px]" />
+            {/* On a phone the "Within 10%" cells are hidden, so Leans moves into this fourth column. */}
+            <col className="w-[120px] max-sm:w-[72px]" />
             <col className="w-[120px] max-sm:w-0" />
-            <col className="w-[120px]" />
           </colgroup>
           <thead>
             <tr>

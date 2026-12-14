@@ -48,6 +48,28 @@ html {
   border-bottom: 1px solid var(--color-mortar);
   white-space: nowrap;
 }
+/* Table frames scroll sideways only when the table doesn't fit (see TableScroll). When it fits, the
+   frame doesn't scroll, and the column headers pin just under the nav bar as the page scrolls. */
+.table-frame {
+  overflow-x: auto;
+}
+.table-frame[data-fits="true"] {
+  overflow-x: visible;
+}
+.table-frame[data-fits="true"] .data thead th {
+  position: sticky;
+  top: calc(var(--nav-h, 65px) - 1px);
+  z-index: 10;
+  background: var(--color-panel);
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--color-mortar); /* a collapsed border would scroll away from a pinned cell */
+}
+.table-frame[data-fits="true"] .data thead th:first-child {
+  border-top-left-radius: 5px;
+}
+.table-frame[data-fits="true"] .data thead th:last-child {
+  border-top-right-radius: 5px;
+}
 .data td {
   padding: 10px 16px;
   border-bottom: 1px solid var(--color-wash);
@@ -62,6 +84,13 @@ html {
 .data a.row-link:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+/* Below computer width, column names may wrap, so tables fit an iPad without scrolling sideways. */
+@media (max-width: 1023px) {
+  .data th {
+    white-space: normal;
+  }
 }
 
 /* Secondary columns: shown from tablet width up. */

@@ -82,7 +82,7 @@ export function Explain({
         className={
           icon
             ? "ml-1.5 inline-flex h-[15px] w-[15px] translate-y-[-1px] items-center justify-center rounded-full border border-faint align-middle text-[10px] leading-none font-semibold text-slate hover:border-ink hover:text-ink"
-            : "cursor-help text-inherit underline decoration-faint decoration-dotted decoration-1 underline-offset-[3px] hover:decoration-ink"
+            : "cursor-help text-left text-inherit underline decoration-faint decoration-dotted decoration-1 underline-offset-[3px] hover:decoration-ink"
         }
       >
         {icon ? <span aria-label="What this means">?</span> : children}

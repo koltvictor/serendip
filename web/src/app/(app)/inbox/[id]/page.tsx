@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { one } from "@/lib/db";
+import { one, query } from "@/lib/db";
+import { usdShort } from "@/lib/flags";
 import { PageHeader } from "@/components/ui";
 import { formatBytes, formatWhen } from "@/lib/format";
 
@@ -14,7 +15,13 @@ type Doc = {
   parse_status: string;
   duplicate_of: string | null;
   text_preview: string | null;
-  meta: { sender_name?: string; to?: string; attachments?: { filename: string | null; content_type: string }[]; error?: string };
+  meta: {
+    sender_name?: string;
+    to?: string;
+    attachments?: { filename: string | null; content_type: string }[];
+    error?: string;
+    reader?: { note?: string; why?: string };
+  };
 };
 
 export default async function DocumentPage({ params }: { params: Promise<{ id: string }> }) {
@@ -28,9 +35,19 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
   );
   if (!doc) notFound();
   const attachments = doc.meta.attachments ?? [];
+  const read = await query<{ bbl: string | null; street_address: string; unit_label: string | null; price: number | null }>(
+    `select l.bbl, l.street_address, coalesce(u.unit_label, l.unit_label) as unit_label, (f.value->>'price')::float as price
+     from facts f join listings l on l.key = f.subject_id left join units u on u.bbl = l.bbl
+     where f.subject_kind = 'listing' and f.field = 'observed' and f.document_id = $1 order by f.id`,
+    [doc.id],
+  );
 
   const status =
-    doc.parse_status === "duplicate" ? "Duplicate of an earlier email" : doc.parse_status === "failed" ? "Couldn't read this email" : "Saved";
+    doc.parse_status === "duplicate"
+      ? "Duplicate of an earlier email"
+      : doc.parse_status === "failed" && !doc.meta.reader
+        ? "Couldn't read this email"
+        : "Saved";
 
   return (
     <div>
@@ -58,6 +75,30 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
           )}
           {doc.meta.error && <span className="block text-oxide">{doc.meta.error}</span>}
         </dd>
+        {doc.meta.reader?.note && (
+          <>
+            <dt className="text-slate">Listings</dt>
+            <dd>
+              <span className={doc.meta.reader.why === "unreadable" ? "text-oxide" : undefined}>{doc.meta.reader.note}</span>
+              {read.rows.map((l, i) => (
+                <span key={i} className="block">
+                  {l.bbl ? (
+                    <Link href={`/units/${l.bbl}#listing`} className="underline underline-offset-4">
+                      {l.street_address}
+                      {l.unit_label ? `, ${l.unit_label}` : ""}
+                    </Link>
+                  ) : (
+                    <>
+                      {l.street_address}
+                      {l.unit_label ? `, ${l.unit_label}` : ""}
+                    </>
+                  )}{" "}
+                  <span className="text-slate">at {usdShort(l.price)}</span>
+                </span>
+              ))}
+            </dd>
+          </>
+        )}
         {attachments.length > 0 && (
           <>
             <dt className="text-slate">Attachments</dt>

@@ -1,0 +1,198 @@
+"""Turn alert emails into listings.
+
+Each email is read once. What it said goes into facts (append-only, linked to the email);
+the listings table is rebuilt from those facts for every listing an email touched, then
+every listing is matched to a building and unit in the city records.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import asdict
+from datetime import datetime
+
+from psycopg.types.json import Jsonb
+
+from ..city.parse import address_key
+from ..db import connect
+from .read import READER_VERSION, SITES, read_alert, unit_key
+
+log = logging.getLogger("serendip.listings")
+RECORDED_BY = f"listing-reader-v{READER_VERSION}"
+
+_STATUS = {"in_contract": "in_contract", "sold": "sold", "off_market": "off_market"}
+
+_ORDINALS = {"FIRST": "1", "SECOND": "2", "THIRD": "3", "FOURTH": "4", "FIFTH": "5", "SIXTH": "6",
+             "SEVENTH": "7", "EIGHTH": "8", "NINTH": "9", "TENTH": "10", "ELEVENTH": "11", "TWELFTH": "12"}
+
+
+def street_key(street: str | None) -> str:
+    """address_key after the spellings listings and city records disagree on:
+    "Fifth Avenue" / "5 AVENUE" / "5TH AVENUE", "Avenue of the Americas" / "6 AVENUE", "Saint" / "ST"."""
+    s = (street or "").upper()
+    s = re.sub(r"\bAVENUE OF THE AMER\w*", "6 AVENUE", s)
+    s = re.sub(r"\b(" + "|".join(_ORDINALS) + r")\b", lambda m: _ORDINALS[m.group(1)], s)
+    s = re.sub(r"\bSAINT\b", "ST", s)
+    return address_key(s)
+
+
+def listing_key(street: str, unit: str | None) -> str:
+    return f"{street_key(street)}|{unit_key(unit)}"
+
+
+def run(database_url: str, storage, reread_failed: bool = False) -> dict:
+    counts = {"read": 0, "listings": 0, "ignored": 0, "unreadable": 0, "errors": 0}
+    statuses = ["archived", "failed"] if reread_failed else ["archived"]
+    domains = "|".join(re.escape(d) for d in SITES)
+    touched: set[str] = set()
+    with connect(database_url) as conn:
+        docs = conn.execute(
+            # New mail, plus mail from a site we couldn't read before and now can.
+            f"""select id, storage_key, received_at, meta->>'header_date' as header_date
+                from documents
+                where source = 'email'
+                  and (parse_status = any(%s)
+                       or (parse_status = 'ignored' and meta #>> '{{reader,why}}' = 'sender'
+                           and split_part(sender, '@', 2) ~ '({domains})$'))
+                order by received_at""",
+            (statuses,),
+        ).fetchall()
+        for doc in docs:
+            try:
+                reading = read_alert(storage.get(doc["storage_key"]))
+            except Exception as exc:  # a broken email never stops the rest
+                log.exception("Couldn't read document %s", doc["id"])
+                _mark(conn, doc["id"], "failed", {"why": "error", "note": f"{type(exc).__name__}: {exc}"})
+                counts["errors"] += 1
+                conn.commit()
+                continue
+            when = datetime.fromisoformat(doc["header_date"]) if doc["header_date"] else doc["received_at"]
+            for o in reading.observations:
+                key = listing_key(o.street, o.unit)
+                conn.execute(
+                    """insert into facts (subject_kind, subject_id, field, value, document_id, effective_at, recorded_by)
+                       values ('listing', %s, 'observed', %s, %s, %s, %s)""",
+                    (key, Jsonb(asdict(o)), doc["id"], when, RECORDED_BY),
+                )
+                touched.add(key)
+            status = "parsed" if reading.observations else "failed" if reading.why == "unreadable" else "ignored"
+            _mark(conn, doc["id"], status, {
+                "why": reading.why, "note": reading.note, "site": reading.source,
+                "listings": len(reading.observations),
+            })
+            counts["read"] += 1
+            counts["listings"] += len(reading.observations)
+            counts["ignored"] += status == "ignored"
+            counts["unreadable"] += status == "failed"
+            conn.commit()
+
+        for key in touched:
+            refresh(conn, key)
+        counts["matched"] = match_all(conn)
+        conn.commit()
+    return counts
+
+
+def _mark(conn, doc_id: int, status: str, reader: dict) -> None:
+    reader = {**reader, "version": READER_VERSION}
+    conn.execute(
+        "update documents set parse_status = %s, meta = meta || jsonb_build_object('reader', %s::jsonb) where id = %s",
+        (status, Jsonb(reader), doc_id),
+    )
+
+
+def refresh(conn, key: str) -> None:
+    """Rebuild one listing from everything every alert has said about it."""
+    rows = conn.execute(
+        """select value, effective_at from facts
+           where subject_kind = 'listing' and subject_id = %s and field = 'observed'
+           order by effective_at, id""",
+        (key,),
+    ).fetchall()
+    if not rows:
+        return
+    latest: dict = {}
+    spellings: dict[str, int] = {}
+    sources: dict = {}
+    history: list[dict] = []
+    status = "active"
+    for row in rows:
+        o, at = row["value"], row["effective_at"]
+        for field in ("street", "unit", "beds", "baths", "sqft", "home_type"):
+            if o.get(field) is not None:
+                latest[field] = o[field]
+        if o.get("unit"):
+            spellings[o["unit"]] = spellings.get(o["unit"], 0) + 1
+        if o.get("price") and (not history or history[-1]["price"] != o["price"]):
+            history.append({"at": at.isoformat(), "price": o["price"], "source": o["source"]})
+        if o["event"] in _STATUS:
+            status = _STATUS[o["event"]]
+        elif o["event"] in ("new", "back_on_market", "price_change"):
+            status = "active"
+        site = sources.setdefault(o["source"], {"first_seen": at.isoformat()})
+        site.update({"last_seen": at.isoformat(), "url": o.get("url") or site.get("url"),
+                     "id": o.get("source_id") or site.get("id")})
+    conn.execute(
+        """insert into listings (key, street_address, unit_label, ask_price, first_price, beds, baths, sqft, home_type,
+                                 status, first_seen, last_seen, price_changed_at, sources, history, updated_at)
+           values (%(key)s, %(street)s, %(unit)s, %(ask)s, %(first)s, %(beds)s, %(baths)s, %(sqft)s, %(home_type)s,
+                   %(status)s, %(first_seen)s, %(last_seen)s, %(changed)s, %(sources)s, %(history)s, now())
+           on conflict (key) do update set
+             street_address = excluded.street_address, unit_label = excluded.unit_label,
+             ask_price = excluded.ask_price, first_price = excluded.first_price, beds = excluded.beds,
+             baths = excluded.baths, sqft = excluded.sqft, home_type = excluded.home_type,
+             status = excluded.status, first_seen = excluded.first_seen, last_seen = excluded.last_seen,
+             price_changed_at = excluded.price_changed_at, sources = excluded.sources,
+             history = excluded.history, updated_at = now()""",
+        {
+            # The unit as most sites write it ("2B" over Citysnap's "2-B"); ties go to the latest.
+            "key": key, "street": latest["street"],
+            "unit": max(reversed(list(spellings)), key=spellings.get) if spellings else None,
+            "ask": history[-1]["price"] if history else None, "first": history[0]["price"] if history else None,
+            "beds": latest.get("beds"), "baths": latest.get("baths"), "sqft": latest.get("sqft"),
+            "home_type": latest.get("home_type"), "status": status,
+            "first_seen": rows[0]["effective_at"], "last_seen": rows[-1]["effective_at"],
+            "changed": history[-1]["at"] if len(history) > 1 else None,
+            "sources": Jsonb(sources), "history": Jsonb(history),
+        },
+    )
+
+
+def match_all(conn) -> int:
+    """Match every listing to a building and unit. Cheap enough to redo each run, so a building the
+    city refresh adds later picks up its listings without anything else happening."""
+    exact: dict[str, int] = {}
+    ranges: dict[str, list[tuple[int, int, int]]] = {}
+    for b in conn.execute("select id, address, addresses from buildings").fetchall():
+        for a in {b["address"], *(b["addresses"] or [])}:
+            if not a:
+                continue
+            k = street_key(a)
+            exact.setdefault(k, b["id"])
+            m = re.match(r"^(\d+)-(\d+)(\D.*)$", k)
+            if m:
+                ranges.setdefault(m.group(3), []).append((int(m.group(1)), int(m.group(2)), b["id"]))
+
+    units: dict[int, dict[str, str]] = {}
+    for u in conn.execute("select bbl, building_id, unit_label from units where unit_label is not null").fetchall():
+        units.setdefault(u["building_id"], {}).setdefault(unit_key(u["unit_label"]), u["bbl"])
+
+    matched = 0
+    for row in conn.execute("select id, key, street_address, unit_label, building_id, bbl, match from listings").fetchall():
+        k = street_key(row["street_address"])
+        building = exact.get(k)
+        if building is None:
+            m = re.match(r"^(\d+)(\D.*)$", k)
+            if m:
+                n = int(m.group(1))
+                # "99-101 Wall" covers 99 and 101: same side of the street only (odd or even).
+                building = next((b for lo, hi, b in ranges.get(m.group(2), [])
+                                 if lo <= n <= hi and n % 2 == lo % 2), None)
+        bbl = units.get(building, {}).get(unit_key(row["unit_label"])) if building and row["unit_label"] else None
+        match = "unit" if bbl else "building" if building else "none"
+        matched += match == "unit"
+        if (building, bbl, match) != (row["building_id"], row["bbl"], row["match"]):
+            conn.execute("update listings set building_id = %s, bbl = %s, match = %s where id = %s",
+                         (building, bbl, match, row["id"]))
+    return matched

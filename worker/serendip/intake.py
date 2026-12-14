@@ -1,7 +1,7 @@
 """Email intake: register every message the Email Worker archived under inbox/.
 
-Phase 0 only archives and indexes (sender, subject, date, a text preview).
-Reading listings out of the messages is Phase 2.
+This step only archives and indexes (sender, subject, date, a text preview).
+Reading listings out of the messages is serendip.listings, which runs right after.
 """
 
 from __future__ import annotations

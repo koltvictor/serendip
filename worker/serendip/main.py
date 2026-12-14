@@ -1,7 +1,8 @@
 """Worker entry point.
 
     python -m serendip.main            run migrations, then the scheduler (production)
-    python -m serendip.main once intake   run one job now: intake | backup | housekeeping | city | valuation
+    python -m serendip.main once intake   run one job now: intake | listings | listings_reread | backup |
+                                          housekeeping | city | valuation
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from . import backup, housekeeping, intake, migrate
 from .city import load as city_load
+from .listings import store as listings
 from .valuation import run as valuation_run
 from .config import Config
 from .db import connect, get_state, set_state
@@ -33,6 +35,17 @@ def make_jobs(config: Config):
     def intake_job():
         with job_run(config.database_url, "intake") as detail:
             detail.update(intake.sweep(config.database_url, storage))
+            # Read any listing alerts that just arrived, and re-match listings to the city records.
+            detail["listings"] = listings.run(config.database_url, storage)
+
+    def listings_job():
+        with job_run(config.database_url, "listings") as detail:
+            detail.update(listings.run(config.database_url, storage))
+
+    def listings_reread_job():
+        """After fixing a site's reader: read again the emails it couldn't read."""
+        with job_run(config.database_url, "listings") as detail:
+            detail.update(listings.run(config.database_url, storage, reread_failed=True))
 
     def backup_job():
         with job_run(config.database_url, "backup") as detail:
@@ -69,7 +82,7 @@ def make_jobs(config: Config):
                 detail.update(city_load.run(config.database_url))
         valuation_job()
 
-    return {"intake": intake_job, "backup": backup_job, "housekeeping": housekeeping_job,
+    return {"intake": intake_job, "listings": listings_job, "listings_reread": listings_reread_job, "backup": backup_job, "housekeeping": housekeeping_job,
             "city": city_job, "valuation": valuation_job, "valuation_if_requested": valuation_if_requested}
 
 

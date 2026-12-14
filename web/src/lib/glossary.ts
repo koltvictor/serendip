@@ -43,8 +43,23 @@ export const GLOSSARY = {
   sold_below_by: "How far below its estimate the typical sale with this signal closed.",
   sold_10_below:
     "The share of past sales that closed at least 10% below their estimate. Compare it with the all-resales row: higher means the signal points toward bargains.",
+  asking: "The price on the listing now. If it has been cut, the earlier price shows underneath.",
+  against_estimate:
+    "How far the asking price sits below or above our estimate for the unit, as a share of the estimate. A $2M estimate with a $1.8M ask is 10% below.",
+  verdict:
+    "Cheap: further below the estimate than the estimate's own error can explain (the bar on the Accuracy page). Close: within a fifth of that bar. Not cheap: below the estimate, but by no more than estimates usually miss by.",
+  no_estimate_building:
+    "The city's tax records don't list this building's apartments as condo units yet. Usually it's a new development or conversion still selling its first units, or a co-op. With no past sales there is nothing to compare against.",
+  no_estimate:
+    "The building is in our records, but this unit can't be estimated: its number isn't in the city's records, or the building has too few recent sales.",
+  listed: "When the first alert for this listing arrived. Days on the market count from here.",
+  sites: "Which saved-search alerts have shown this listing. Each link opens the listing on that site.",
+  for_sale_now: "Listings from your saved searches still on the market, as far as the alerts show.",
+  new_this_week: "Listings whose first alert arrived in the last seven days.",
   grid: "Each cell is a unit, laid out by floor and line. The number is its estimated price per square foot. Darker means pricier than the building's typical unit.",
   emails: "Every email sent or forwarded to in@serendip.gallery. Listing alerts are read from here.",
+  read_as:
+    "What the listing reader found in this email: listings, an account or marketing email, or mail from a site it doesn't read yet. 'Couldn't read' means it looked like an alert but no listing could be read.",
   mail_checked: "When the system last looked for new email. It checks every five minutes.",
   backup: "The database is copied to off-site storage every night, so nothing is lost if the server fails.",
   flags: "Estimates or sales one of us thinks are off. Anyone can flag from a unit or building page.",

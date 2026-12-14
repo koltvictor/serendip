@@ -1,9 +1,20 @@
 import Link from "next/link";
 
-import { ButtonLink, Facts, PageHeader, Section } from "@/components/ui";
+import { SiteLinks } from "@/components/listing";
+import { ButtonLink, Facts, PageHeader, Section, TablePanel } from "@/components/ui";
 import { one, query } from "@/lib/db";
-import { int, pct } from "@/lib/flags";
-import { formatAgo, formatBytes, formatUsd } from "@/lib/format";
+import { int, pct, usdShort } from "@/lib/flags";
+import { formatAgo, formatBytes, formatDate, formatUsd } from "@/lib/format";
+import {
+  LISTING_SELECT,
+  type ListingRow,
+  type Verdict,
+  gapWords,
+  inPriceRange,
+  listingName,
+  loadBars,
+  sortListings,
+} from "@/lib/listings";
 
 type Run = { job: string; status: string; finished_at: Date | null; started_at: Date; detail: Record<string, unknown> };
 
@@ -15,7 +26,7 @@ async function lastRun(job: string) {
 }
 
 export default async function BriefPage() {
-  const [docs, intake, backup, bar, accuracy, scope, openFlags] = await Promise.all([
+  const [docs, intake, backup, bar, accuracy, scope, openFlags, bars, listings] = await Promise.all([
     one<{ total: number; week: number }>(
       `select count(*)::int as total,
               count(*) filter (where received_at > now() - interval '7 days')::int as week
@@ -35,7 +46,12 @@ export default async function BriefPage() {
        from predictions p join units u on u.bbl = p.subject_id where p.kind = 'live' and p.subject_kind = 'unit'`,
     ),
     one<{ n: number }>("select count(*)::int as n from flags where closed_at is null"),
+    loadBars(),
+    query<ListingRow>(`${LISTING_SELECT} where l.status = 'active'`),
   ]);
+  const sorted = sortListings(listings.rows, bars).filter(({ l }) => inPriceRange(l, bars));
+  const cheap = sorted.filter(({ v }) => v.kind === "cheap");
+  const close = sorted.filter(({ v }) => v.kind === "close");
   const setting = (key: string) => Number(bar.rows.find((r) => r.key === key)?.value ?? 0);
 
   return (
@@ -47,17 +63,33 @@ export default async function BriefPage() {
         )}% on everything put in, after every cost.`}
       />
 
-      <section className="mt-7 rounded-md border border-mortar bg-panel px-5 py-7 sm:px-7">
-        <p className="text-[18px] font-[600] tracking-[-0.01em]">No deals yet</p>
-        <p className="mt-1 max-w-[62ch] text-slate">
-          Listings from your saved searches start being read in the next update. Each one will be checked against
-          today&apos;s estimates for {int(scope?.units ?? 0)} units in {int(scope?.buildings ?? 0)} buildings.
-        </p>
-        <div className="mt-5 flex flex-wrap gap-2">
-          <ButtonLink href="/buildings">Browse buildings</ButtonLink>
-          <ButtonLink href="/accuracy">How accurate the estimates are</ButtonLink>
-        </div>
-      </section>
+      {cheap.length > 0 ? (
+        <Section
+          title={`Priced below value: ${cheap.length}`}
+          note="Listed further below today's estimate than the estimate's own error can explain. Profit math with renovation and costs comes next; for now this is price against value."
+        >
+          <DealTable rows={cheap} />
+        </Section>
+      ) : (
+        <section className="mt-7 rounded-md border border-mortar bg-panel px-5 py-7 sm:px-7">
+          <p className="text-[18px] font-[600] tracking-[-0.01em]">Nothing priced below value yet</p>
+          <p className="mt-1 max-w-[62ch] text-slate">
+            {listings.rows.length > 0
+              ? `${int(listings.rows.length)} ${listings.rows.length === 1 ? "listing" : "listings"} read so far. None in your ${usdShort(bars.min)} to ${usdShort(bars.max)} range is far enough below its estimate to count as cheap.`
+              : `Listings from your saved searches are read within five minutes of arriving. Each one is checked against today's estimates for ${int(scope?.units ?? 0)} units in ${int(scope?.buildings ?? 0)} buildings.`}
+          </p>
+          <div className="mt-5 flex flex-wrap gap-2">
+            <ButtonLink href="/listings">See every listing</ButtonLink>
+            <ButtonLink href="/accuracy">How accurate the estimates are</ButtonLink>
+          </div>
+        </section>
+      )}
+
+      {close.length > 0 && (
+        <Section title={`Close: ${close.length}`} note="Below the estimate, but just short of the bar. Worth watching for a price cut.">
+          <DealTable rows={close} />
+        </Section>
+      )}
 
       {(openFlags?.n ?? 0) > 0 && (
         <p className="mt-4 text-[14.5px]">
@@ -103,6 +135,51 @@ export default async function BriefPage() {
         />
       </Section>
     </div>
+  );
+}
+
+function DealTable({ rows }: { rows: { l: ListingRow; v: Verdict }[] }) {
+  return (
+    <TablePanel minWidth={640} phoneMinWidth={480}>
+      <table className="data">
+        <thead>
+          <tr>
+            <th>Listing</th>
+            <th className="r">Asking</th>
+            <th className="r wide">Estimate</th>
+            <th className="r">Against estimate</th>
+            <th className="wide">Listed</th>
+            <th className="wide">Sites</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ l, v }) => (
+            <tr key={l.id}>
+              <td>
+                {l.bbl ? (
+                  <Link href={`/units/${l.bbl}`} className="row-link font-medium">
+                    {listingName(l)}
+                  </Link>
+                ) : (
+                  listingName(l)
+                )}
+                {l.neighborhood && <span className="block text-[12.5px] text-slate">{l.neighborhood}</span>}
+              </td>
+              <td className="r whitespace-nowrap">{usdShort(l.ask_price)}</td>
+              <td className="r wide whitespace-nowrap">
+                {l.method === "rough" ? "~" : ""}
+                {usdShort(l.predicted_price)}
+              </td>
+              <td className="r whitespace-nowrap font-medium">{gapWords(v.gap)}</td>
+              <td className="wide whitespace-nowrap text-slate">{formatDate(l.first_seen)}</td>
+              <td className="wide">
+                <SiteLinks sources={l.sources} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </TablePanel>
   );
 }
 

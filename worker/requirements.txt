@@ -2,3 +2,4 @@ psycopg[binary]==3.3.*
 boto3==1.44.*
 APScheduler==3.11.*
 tzdata
+beautifulsoup4==4.*

@@ -4,7 +4,9 @@ import { notFound } from "next/navigation";
 
 import { closeFlag, flagUnit } from "@/app/(app)/flags/actions";
 import { SignalList, type Signal, type SignalGrade } from "@/components/signals";
+import { SiteLinks, VerdictLabel } from "@/components/listing";
 import { Empty, Facts, Notice, PageHeader, Section, TablePanel } from "@/components/ui";
+import { LISTING_SELECT, type ListingRow, gapWords, loadBars, verdict } from "@/lib/listings";
 import { one, query } from "@/lib/db";
 import { CONFIDENCE, FLAG_LABELS, SALE_REASONS, UNIT_REASONS, int, titleCase, unitName, usd, usdShort } from "@/lib/flags";
 import { formatDate, formatWhen } from "@/lib/format";
@@ -62,7 +64,7 @@ export default async function UnitPage({
     [bbl],
   );
   if (!u) notFound();
-  const [estimate, own, flags, coverage, signals] = await Promise.all([
+  const [estimate, own, flags, coverage, signals, listing, bars] = await Promise.all([
     one<Estimate>(
       `select method, predicted_price, predicted_psf, low_price, high_price, confidence, n_comps, median_comp_age_days, comps, as_of
        from predictions where kind = 'live' and subject_kind = 'unit' and subject_id = $1`,
@@ -93,6 +95,8 @@ export default async function UnitPage({
       "select kind, since, detail from signals where subject_kind = 'unit' and subject_id = $1 order by kind",
       [bbl],
     ),
+    one<ListingRow>(`${LISTING_SELECT} where l.bbl = $1 order by l.last_seen desc limit 1`, [bbl]),
+    loadBars(),
   ]);
   const compIds = (estimate?.comps ?? []).map((c) => c.sale_id).filter((id): id is number => id != null);
   const comps = compIds.length
@@ -148,6 +152,8 @@ export default async function UnitPage({
           </div>
         )}
       </section>
+
+      {listing && <ForSale l={listing} bars={bars} />}
 
       {signals.rows.length > 0 && (
         <Section
@@ -412,4 +418,62 @@ function RangeBar({ low, mid, high }: { low: number; mid: number; high: number }
       </div>
     </div>
   );
+}
+
+const STATUS_WORDS: Record<string, string> = {
+  active: "For sale now",
+  in_contract: "In contract",
+  sold: "Sold",
+  off_market: "Taken off the market",
+};
+
+/** What the saved-search alerts say about this unit being on the market. */
+function ForSale({ l, bars }: { l: ListingRow; bars: Awaited<ReturnType<typeof loadBars>> }) {
+  const v = verdict(l, bars);
+  const cut = l.first_price != null && l.ask_price != null && l.ask_price < l.first_price;
+  return (
+    <Section
+      id="listing"
+      title={STATUS_WORDS[l.status] ?? "Listed"}
+      note="From your saved-search alerts. Each site link opens the listing there."
+    >
+      <Facts
+        items={[
+          {
+            label: "Asking",
+            help: "asking",
+            value: usdShort(l.ask_price),
+            note: cut ? `Was ${usdShort(l.first_price)}` : "No price change yet",
+          },
+          { label: "Against estimate", help: "against_estimate", value: gapWords(v.gap), note: v.detail },
+          { label: "Verdict", help: "verdict", value: <VerdictLabel v={v} /> },
+          { label: "Listed", help: "listed", value: formatDate(l.first_seen), note: daysSince(l.first_seen) },
+        ]}
+      />
+      <p className="mt-3 text-[14.5px]">
+        <span className="text-slate">On </span>
+        <SiteLinks sources={l.sources} />
+        {l.sqft && l.city_sqft && Math.abs(l.sqft - l.city_sqft) / l.city_sqft > 0.05 && (
+          <span className="block text-[13.5px] text-slate">
+            The listing says {int(l.sqft)} sq ft; city records say {int(l.city_sqft)}. The estimate uses the city&apos;s
+            figure.
+          </span>
+        )}
+      </p>
+      {l.history.length > 1 && (
+        <ol className="mt-3 text-[14px] text-slate">
+          {l.history.map((h) => (
+            <li key={h.at}>
+              {formatDate(h.at)}: {usdShort(h.price)}
+            </li>
+          ))}
+        </ol>
+      )}
+    </Section>
+  );
+}
+
+function daysSince(d: Date | string): string {
+  const days = Math.floor((Date.now() - new Date(d).getTime()) / 86_400_000);
+  return days === 0 ? "Today" : days === 1 ? "1 day on the market" : `${days} days on the market`;
 }

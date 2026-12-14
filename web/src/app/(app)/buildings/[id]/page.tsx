@@ -52,7 +52,7 @@ export default async function BuildingPage({
     [id],
   );
   if (!b) notFound();
-  const [sales, units, stats] = await Promise.all([
+  const [sales, units, stats, forSale] = await Promise.all([
     query<Sale>(
       `select s.id::text, s.bbl, s.sale_date, u.unit_label, u.sqft::float as sqft, s.price, s.flags, s.excluded,
               (select json_agg(json_build_object('reason', f.reason, 'by', f.created_by))
@@ -80,6 +80,12 @@ export default async function BuildingPage({
                         and not ('developer' = any(s.flags) or 'no_deed' = any(s.flags))) end as median_psf,
               count(*) filter (where not s.excluded and s.sale_date > current_date - interval '3 years')::int as sales_3y
        from sales s join units u on u.bbl = s.bbl where u.building_id = $1`,
+      [id],
+    ),
+    query<{ bbl: string | null; unit_label: string | null; city_unit_label: string | null; ask_price: number | null }>(
+      `select l.bbl, l.unit_label, u.unit_label as city_unit_label, l.ask_price::float
+       from listings l left join units u on u.bbl = l.bbl
+       where l.building_id = $1 and l.status = 'active' order by l.ask_price`,
       [id],
     ),
   ]);
@@ -132,6 +138,30 @@ export default async function BuildingPage({
       {b.legal_use_note && (
         <div className="mt-4">
           <Notice tone="warn">{b.legal_use_note}</Notice>
+        </div>
+      )}
+      {forSale.rows.length > 0 && (
+        <div className="mt-4">
+          <Notice>
+            For sale now:{" "}
+            {forSale.rows.map((l, i) => (
+              <span key={i}>
+                {i > 0 && ", "}
+                {l.bbl ? (
+                  <Link href={`/units/${l.bbl}#listing`} className="font-medium underline underline-offset-2">
+                    {l.city_unit_label ?? l.unit_label}
+                  </Link>
+                ) : (
+                  <span className="font-medium">{l.unit_label ?? "a unit"}</span>
+                )}{" "}
+                at {usdShort(l.ask_price)}
+              </span>
+            ))}
+            .{" "}
+            <Link href="/listings" className="underline underline-offset-2">
+              All listings
+            </Link>
+          </Notice>
         </div>
       )}
       {(lienUnits > 0 || longHeld > 0 || developerHeld > 0) && (

@@ -10,4 +10,4 @@ bucket_name = "serendip-archive"
 
 [vars]
 # Who may send to in@serendip.gallery. Full addresses, or "@domain" to allow a domain and its subdomains.
-ALLOWED_SENDERS = "kolt@koltadams.com,kolts.email@gmail.com,milo@milomiloscia.com,john@lopudmanagement.com,@streeteasy.com,@zillow.com,@compass.com,@corcoran.com"
+ALLOWED_SENDERS = "kolt@koltadams.com,kolts.email@gmail.com,milo@milomiloscia.com,john@lopudmanagement.com,@streeteasy.com,@zillow.com,@compass.com,@corcoran.com,@elliman.com,@bhsusa.com,@serhant.com,@sothebysrealty.com,@redfin.com"

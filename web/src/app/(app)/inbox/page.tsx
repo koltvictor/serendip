@@ -35,7 +35,7 @@ export default async function InboxPage() {
           <table className="w-full table-fixed text-left">
             <thead className="border-b border-line text-[12px] text-quiet">
               <tr>
-                <th className="w-[150px] px-5 py-3 font-normal">Received</th>
+                <th className="w-[190px] px-5 py-3 font-normal">Received</th>
                 <th className="w-[240px] px-5 py-3 font-normal">From</th>
                 <th className="px-5 py-3 font-normal">Subject</th>
               </tr>
@@ -43,7 +43,7 @@ export default async function InboxPage() {
             <tbody>
               {rows.map((row) => (
                 <tr key={row.id} className="border-b border-line last:border-0 hover:bg-paper">
-                  <td className="num px-5 py-3 text-[13px] text-quiet">{formatWhen(row.received_at)}</td>
+                  <td className="num whitespace-nowrap px-5 py-3 text-[13px] text-quiet">{formatWhen(row.received_at)}</td>
                   <td className="truncate px-5 py-3">{row.sender ?? "Unknown sender"}</td>
                   <td className="truncate px-5 py-3">
                     <Link href={`/inbox/${row.id}`} className="hover:underline hover:underline-offset-4">

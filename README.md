@@ -44,7 +44,7 @@ Run a single job any time: `python -m serendip.main once intake|backup|housekeep
 ## Deploy (one time)
 
 1. **R2 bucket and email worker** (from `email-worker/`):
-   `pnpm install && pnpm exec wrangler login && pnpm exec wrangler r2 bucket create serendip-archive && pnpm deploy`
+   `pnpm install && pnpm exec wrangler login && pnpm exec wrangler r2 bucket create serendip-archive && pnpm exec wrangler deploy`
 2. **R2 API token:** Cloudflare → R2 → Manage API tokens → Create, with Object Read & Write on `serendip-archive`. Keep the account ID, access key ID and secret.
 3. **Email Routing:** serendip.gallery → Email → Email Routing → Enable. Then Routing rules → Create address `in` → Action "Send to a Worker" → `serendip-email`.
 4. **Resend:** add the domain `serendip.gallery`, let it configure Cloudflare DNS, and create an API key with sending access.
@@ -66,4 +66,4 @@ Run a single job any time: `python -m serendip.main once intake|backup|housekeep
 - **Run a job now:** `docker compose exec worker python -m serendip.main once intake`.
 - **Restore a backup:** download the `.dump` from R2 (`backups/`), then
   `docker compose exec -T db pg_restore -U serendip -d serendip --clean --if-exists < serendip-YYYYMMDDTHHMMSSZ.dump`.
-- **Who can send to the inbox:** `ALLOWED_SENDERS` in `email-worker/wrangler.toml`; run `pnpm deploy` there after changing it.
+- **Who can send to the inbox:** `ALLOWED_SENDERS` in `email-worker/wrangler.toml`; run `pnpm exec wrangler deploy` there after changing it.

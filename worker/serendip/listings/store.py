@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from psycopg.types.json import Jsonb
 
@@ -49,22 +49,31 @@ def run(database_url: str, storage, reread_failed: bool = False) -> dict:
     touched: set[str] = set()
     with connect(database_url) as conn:
         docs = conn.execute(
-            # New mail, plus mail from a site we couldn't read before and now can.
-            f"""select id, storage_key, received_at, meta->>'header_date' as header_date
+            # New mail, mail from a site we couldn't read before and now can, and alerts an older reader
+            # version read (or failed on): each is read again once per new version. Facts only add up,
+            # and a listing is rebuilt from all of them, so a second reading never double counts a price.
+            f"""select id, storage_key, received_at, meta->>'header_date' as header_date, parse_status,
+                       meta -> 'reader' as reader
                 from documents
                 where source = 'email'
                   and (parse_status = any(%s)
                        or (parse_status = 'ignored' and meta #>> '{{reader,why}}' = 'sender'
-                           and split_part(sender, '@', 2) ~ '({domains})$'))
+                           and split_part(sender, '@', 2) ~ '({domains})$')
+                       or (parse_status in ('parsed', 'failed') and meta #>> '{{reader,why}}' in ('listings', 'unreadable')
+                           and coalesce(meta #>> '{{reader,version}}', '1') <> %s))
                 order by received_at""",
-            (statuses,),
+            (statuses, READER_VERSION),
         ).fetchall()
         for doc in docs:
             try:
                 reading = read_alert(storage.get(doc["storage_key"]))
             except Exception as exc:  # a broken email never stops the rest
                 log.exception("Couldn't read document %s", doc["id"])
-                _mark(conn, doc["id"], "failed", {"why": "error", "note": f"{type(exc).__name__}: {exc}"})
+                if doc["parse_status"] == "parsed":
+                    # A second reading that fails keeps the first one's listings; it isn't tried again.
+                    _mark(conn, doc["id"], "parsed", {**(doc["reader"] or {}), "reread_error": f"{type(exc).__name__}"})
+                else:
+                    _mark(conn, doc["id"], "failed", {"why": "error", "note": f"{type(exc).__name__}: {exc}"})
                 counts["errors"] += 1
                 conn.commit()
                 continue
@@ -119,8 +128,16 @@ def refresh(conn, key: str) -> None:
     sources: dict = {}
     history: list[dict] = []
     status = "active"
+    # An alert can say when the listing started ("Listed on Sep 15, 2026"): days on the market count from
+    # there, not from the first alert we happened to get.
+    stated = [r["value"]["listed_on"] for r in rows if r["value"].get("listed_on")]
+    listed_at = datetime.fromisoformat(min(stated) + "T12:00:00-05:00") if stated else None
+    first_seen = min(rows[0]["effective_at"], listed_at) if listed_at else rows[0]["effective_at"]
+    struck: list[tuple[int, datetime, str]] = []
     for row in rows:
         o, at = row["value"], row["effective_at"]
+        if o.get("was_price") and o["was_price"] != o.get("price"):
+            struck.append((o["was_price"], at, o["source"]))
         for field in ("street", "unit", "beds", "baths", "sqft", "home_type"):
             if o.get(field) is not None:
                 latest[field] = o[field]
@@ -135,6 +152,7 @@ def refresh(conn, key: str) -> None:
         site = sources.setdefault(o["source"], {"first_seen": at.isoformat()})
         site.update({"last_seen": at.isoformat(), "url": o.get("url") or site.get("url"),
                      "id": o.get("source_id") or site.get("id")})
+    history = with_struck_prices(history, struck, listed_at)
     conn.execute(
         """insert into listings (key, street_address, unit_label, ask_price, first_price, beds, baths, sqft, home_type,
                                  status, alert_status, first_seen, last_seen, price_changed_at, sources, history, updated_at)
@@ -154,11 +172,29 @@ def refresh(conn, key: str) -> None:
             "ask": history[-1]["price"] if history else None, "first": history[0]["price"] if history else None,
             "beds": latest.get("beds"), "baths": latest.get("baths"), "sqft": latest.get("sqft"),
             "home_type": latest.get("home_type"), "status": status,
-            "first_seen": rows[0]["effective_at"], "last_seen": rows[-1]["effective_at"],
+            "first_seen": first_seen, "last_seen": rows[-1]["effective_at"],
             "changed": history[-1]["at"] if len(history) > 1 else None,
             "sources": Jsonb(sources), "history": Jsonb(history),
         },
     )
+
+
+def with_struck_prices(history: list[dict], struck: list[tuple], listed_at: datetime | None) -> list[dict]:
+    """A cut shows the old price struck through. One we never saw ourselves goes in just before the alert
+    that showed it, or at the listing date when it is older than anything we saw."""
+    out = list(history)
+    for was, at, source in struck:
+        if any(h["price"] == was and datetime.fromisoformat(h["at"]) < at for h in out):
+            continue
+        earliest = min((datetime.fromisoformat(h["at"]) for h in out), default=at)
+        when = listed_at if listed_at and listed_at < earliest else min(earliest, at) - timedelta(seconds=1)
+        out.append({"at": when.isoformat(), "price": was, "source": source, "stated": True})
+    out.sort(key=lambda h: datetime.fromisoformat(h["at"]))
+    collapsed: list[dict] = []
+    for h in out:
+        if not collapsed or collapsed[-1]["price"] != h["price"]:
+            collapsed.append(h)
+    return collapsed
 
 
 def match_all(conn) -> int:

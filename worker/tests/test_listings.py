@@ -117,3 +117,44 @@ def test_fixtures_hold_no_tokens():
         html = email.message_from_bytes(path.read_bytes(), policy=policy.default).get_body(("html",)).get_content()
         assert not re.search(r"eyJ[A-Za-z0-9_\-]{10,}", html), path.name
         assert not re.search(r"upn=(?!REDACTED)", html), path.name
+
+
+def test_citysnap_single_listing_alert():
+    # "New Listing in Serendip search": one listing, linked to /listing/<id> instead of /property/<id>.
+    reading = read("citysnap_153c5")
+    assert reading.source == "citysnap" and reading.why == "listings" and len(reading.observations) == 1
+    o = reading.observations[0]
+    assert (o.street, o.unit, o.price, o.beds, o.baths, o.sqft, o.event) == (
+        "153 Chambers Street", "5", 5_700_000, 2, 2.5, 2100, "new")
+    assert o.url == "https://www.citysnap.com/NY/New-York/153-Chambers-Street/listing/236351273"
+    assert o.source_id == "236351273"
+
+
+def test_cityrealty_price_cut_keeps_listing_date_and_old_price():
+    reading = read("cityrealty_153c5_cut")
+    assert reading.why == "listings" and len(reading.observations) == 1
+    o = reading.observations[0]
+    assert (o.street, o.unit, o.price, o.event) == ("153 Chambers Street", "5", 5_700_000, "price_change")
+    assert (o.listed_on, o.was_price, o.sqft, o.baths) == ("2026-09-15", 5_950_000, 2100, 2.5)
+
+
+def test_listed_on_reads_long_and_short_months():
+    from serendip.listings.read import listed_on
+    assert listed_on("Listed on Sep 15, 2026") == "2026-09-15"
+    assert listed_on("Listed on September 5, 2026") == "2026-09-05"
+    assert listed_on("Listed Today at 5:13 pm") is None
+
+
+def test_struck_price_goes_where_it_belongs():
+    from datetime import datetime, timedelta, timezone
+    from serendip.listings.store import with_struck_prices
+    t = datetime(2026, 12, 15, 0, 10, tzinfo=timezone.utc)
+    listed = datetime(2026, 9, 15, 17, tzinfo=timezone.utc)
+    # Citysnap's alert came 13 seconds before CityRealty's, which showed $5.95M struck through.
+    history = [{"at": t.isoformat(), "price": 5_700_000, "source": "citysnap"}]
+    out = with_struck_prices(history, [(5_950_000, t + timedelta(seconds=13), "cityrealty")], listed)
+    assert [h["price"] for h in out] == [5_950_000, 5_700_000]
+    assert out[0]["at"] == listed.isoformat() and out[0]["stated"]
+    # Already seen: nothing added
+    seen = [{"at": listed.isoformat(), "price": 5_950_000, "source": "x"}, *history]
+    assert with_struck_prices(seen, [(5_950_000, t, "cityrealty")], listed) == seen

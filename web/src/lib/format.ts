@@ -34,8 +34,18 @@ export function formatUsd(n: number): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(n);
 }
 
+/**
+ * A calendar date (a sale date arrives as midnight UTC) reads as itself; a moment in time (an alert's
+ * arrival) reads as the day it was in New York, so an alert at 7:10 p.m. ET isn't shown as the next day.
+ */
 export function formatDate(date: Date | string | null | undefined): string {
   if (!date) return "—";
   const d = typeof date === "string" ? new Date(date) : date;
-  return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }).format(d);
+  const calendarDate = d.getUTCHours() === 0 && d.getUTCMinutes() === 0 && d.getUTCSeconds() === 0;
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: calendarDate ? "UTC" : MARKET_TZ,
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(d);
 }

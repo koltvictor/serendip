@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import email
 import re
+from datetime import datetime
 from dataclasses import dataclass
 from email import policy
 from email.utils import parseaddr
@@ -16,7 +17,7 @@ from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Tag
 
-READER_VERSION = "1"
+READER_VERSION = "2"  # 2: Citysnap single-listing alerts; CityRealty listing date and struck price
 
 # Sender domain -> site. A site appears here only once its alerts have a tested reader.
 SITES = {"compass.com": "compass", "cityrealty.com": "cityrealty", "citysnap.com": "citysnap"}
@@ -36,6 +37,8 @@ class Observation:
     url: str | None = None     # the listing page, without tracking
     source_id: str | None = None
     label: str | None = None   # the site's own words for the event, kept for checking
+    listed_on: str | None = None   # the date the alert says it was listed ("Listed on Sep 15, 2026"), ISO
+    was_price: int | None = None   # the price before this change, when the alert shows it struck through
 
 
 @dataclass
@@ -135,14 +138,33 @@ def _cityrealty(soup: BeautifulSoup) -> tuple[bool, list[Observation]]:
                 continue
             url = _inner_url(link.get("href", ""))
             home_type = re.search(r"\b(condo|co-op|coop|condop|townhouse)\s+in\b", text, re.I)
+            struck = card.find(["strike", "s", "del"])
             out.append(Observation(
                 source="cityrealty", street=street, unit=unit, price=current_price(price_el),
                 event=event_from(label) if label and event_from(label) != "seen" else block_event,
                 url=url, source_id=url.rstrip("/").rsplit("/", 1)[-1] if url else None, label=label,
                 home_type=home_type.group(1).lower().replace("coop", "co-op") if home_type else None,
+                listed_on=listed_on(text), was_price=money(struck.get_text(" ", strip=True)) if struck else None,
                 **_specs(text),
             ))
     return is_alert, out
+
+
+_LISTED_ON = re.compile(r"\bListed on ([A-Z][a-z]{2,8})\.? (\d{1,2}), (\d{4})")
+
+
+def listed_on(text: str) -> str | None:
+    """ "Listed on Sep 15, 2026" -> "2026-09-15". "Listed Today at 5:13 pm" gives nothing: the alert's own
+    date says the same."""
+    m = _LISTED_ON.search(text)
+    if not m:
+        return None
+    for fmt in ("%b %d %Y", "%B %d %Y"):
+        try:
+            return datetime.strptime(f"{m[1][:3] if fmt.startswith('%b') else m[1]} {m[2]} {m[3]}", fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
 
 
 def _inner_url(href: str) -> str | None:
@@ -153,7 +175,8 @@ def _inner_url(href: str) -> str | None:
 
 # --- Citysnap -------------------------------------------------------------------------------
 
-_CITYSNAP_PROPERTY = re.compile(r"citysnap\.com/.+/property/(\d+)")
+# Digest alerts link to /property/<id>; single-listing alerts ("New Listing in ...") to /listing/<id>.
+_CITYSNAP_PROPERTY = re.compile(r"citysnap\.com/.+/(?:property|listing)/(\d+)")
 
 
 def _citysnap(soup: BeautifulSoup) -> tuple[bool, list[Observation]]:
@@ -235,7 +258,8 @@ def money(text: str) -> int | None:
 def _specs(text: str) -> dict:
     beds = re.search(r"(\d+(?:\.\d+)?)\s*(?:BD|BR|Beds?|Bedrooms?)\b", text, re.I)
     baths = re.search(r"(\d+(?:\.\d+)?)\s*(?:BA|Baths?|Bathrooms?)\b", text, re.I)
-    sqft = re.search(r"([\d,]+)\s*(?:SF|Sq\.?\s*Ft\.?|ft²|ft2|sqft)\b", text, re.I)
+    # "2,100 ft²" also arrives as "2,100 ft 2" once the superscript tag is taken out; "$2,714 /ft2" is a price.
+    sqft = re.search(r"([\d,]+)\s*(?:SF|Sq\.?\s*Ft\.?|ft\s?²|ft\s?2|sqft)(?![\d])", text, re.I)
     size = int(sqft.group(1).replace(",", "")) if sqft else None
     return {
         "beds": 0.0 if re.search(r"\bstudio\b", text, re.I) and not beds else float(beds.group(1)) if beds else None,

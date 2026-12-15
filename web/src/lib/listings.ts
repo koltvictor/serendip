@@ -83,7 +83,7 @@ export async function loadBars(): Promise<Bars> {
   };
 }
 
-export type VerdictKind = "cheap" | "close" | "not_cheap" | "above" | "none";
+export type VerdictKind = "cheap" | "close" | "not_cheap" | "above" | "check" | "none";
 export type Verdict = {
   kind: VerdictKind;
   label: string;
@@ -93,7 +93,10 @@ export type Verdict = {
   bar: number | null;
 };
 
-export const VERDICT_ORDER: VerdictKind[] = ["cheap", "close", "not_cheap", "above", "none"];
+export const VERDICT_ORDER: VerdictKind[] = ["cheap", "close", "not_cheap", "above", "check", "none"];
+
+/** Past this gap either way, the asking price and the estimate can't both be right about the same unit. */
+export const CHECK_GAP = 0.5;
 
 /**
  * How the asking price compares with the estimate. Cheap means further below the estimate than the
@@ -122,6 +125,17 @@ export function verdict(l: ListingRow, bars: Bars): Verdict {
   }
   const gap = (l.predicted_price - l.ask_price) / l.predicted_price;
   const bar = l.method === "rough" ? bars.rough : bars.comps;
+  const ratio = l.ask_price / l.predicted_price;
+  if (ratio > 1 + CHECK_GAP || ratio < 1 - CHECK_GAP) {
+    return {
+      kind: "check",
+      label: "Check the data",
+      detail: `Asking is ${gapWords(gap)} the estimate. A gap that big usually means a missing or wrong record, or an unusual unit (a penthouse, big outdoor space). It's on the Data checks list on the Accuracy page.`,
+      short: "Check the data",
+      gap,
+      bar,
+    };
+  }
   if (bar != null && gap >= bar) {
     return { kind: "cheap", label: "Cheap", detail: `${pct(gap)} below the estimate. The bar is ${pct(bar)}.`, gap, bar };
   }

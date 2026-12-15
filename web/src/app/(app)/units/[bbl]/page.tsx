@@ -128,9 +128,14 @@ export default async function UnitPage({
   const inside = Math.round((coverage?.coverage ?? 0.8) * 10);
   const typicalMiss = estimate?.method === "rough" ? coverage?.rough_miss : coverage?.comps_miss;
   const rough = estimate?.method === "rough";
+  const ownIds = new Set(own.rows.map((o) => Number(o.id)));
+  const ownOnly =
+    Boolean(estimate?.comps.length) &&
+    estimate!.comps.every((c) => c.sale_id != null && ownIds.has(c.sale_id)) &&
+    own.rows.some((o) => o.flags.includes("unusual"));
   const details = dealData.get(bbl);
   const onMarket = listing && (listing.status === "active" || listing.status === "in_contract");
-  const deal = onMarket
+  const deal = onMarket && verdict(listing, bars).kind !== "check"
     ? dealFor(details, listing.ask_price, listing.predicted_price, typicalMiss ?? null, assumptions, listing.sqft)
     : null;
   const checkRows = [
@@ -175,7 +180,7 @@ export default async function UnitPage({
 
       <section className="mt-8 rounded-md border border-mortar bg-panel px-5 py-6 sm:px-7">
         {estimate ? (
-          <EstimateBlock e={estimate} inside={inside} typicalMiss={typicalMiss ?? null} />
+          <EstimateBlock e={estimate} inside={inside} typicalMiss={typicalMiss ?? null} ownOnly={ownOnly} />
         ) : (
           <div>
             <p className="text-[16px] font-[560]">No estimate for this unit</p>
@@ -429,7 +434,7 @@ export default async function UnitPage({
   );
 }
 
-function EstimateBlock({ e, inside, typicalMiss }: { e: Estimate; inside: number; typicalMiss: number | null }) {
+function EstimateBlock({ e, inside, typicalMiss, ownOnly }: { e: Estimate; inside: number; typicalMiss: number | null; ownOnly: boolean }) {
   const conf = CONFIDENCE[e.confidence];
   const rough = e.method === "rough";
   return (
@@ -450,8 +455,9 @@ function EstimateBlock({ e, inside, typicalMiss }: { e: Estimate; inside: number
         <p className="mt-2 text-[14px]">
           <Explain term={rough ? "rough" : "confidence"}>{conf?.label ?? e.confidence}</Explain>.{" "}
           <span className="text-slate">
-            {conf?.explain} Based on {e.n_comps} {e.n_comps === 1 ? "sale" : "sales"} in the building over the last{" "}
-            {rough ? "ten" : "five"} years.
+            {ownOnly
+              ? "This unit sold far above the rest of the building (its deed confirms the price), so the other units aren't a fair comparison: the estimate is its own sale, moved with the neighborhood's prices since."
+              : `${conf?.explain} Based on ${e.n_comps} ${e.n_comps === 1 ? "sale" : "sales"} in the building over the last ${rough ? "ten" : "five"} years.`}
             {typicalMiss != null && ` Estimates made this way typically miss by ${(typicalMiss * 100).toFixed(1)}%.`}
           </span>
         </p>

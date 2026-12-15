@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Explain } from "@/components/explain";
 
 import { closeFlag } from "@/app/(app)/flags/actions";
+import { DataChecks } from "@/components/data-checks";
 import { Empty, Facts, PageHeader, Section, TablePanel } from "@/components/ui";
 import { one, query } from "@/lib/db";
 import { SALE_REASONS, SIGNALS, UNIT_REASONS, leans, pct, titleCase, usdShort } from "@/lib/flags";
@@ -79,6 +80,7 @@ export default async function AccuracyPage() {
           <Empty title="No accuracy test yet">It runs after the weekly city records refresh, on Sunday nights.</Empty>
         </div>
         {flagSection}
+        <DataChecks />
       </div>
     );
   }
@@ -169,6 +171,7 @@ export default async function AccuracyPage() {
       </Section>
 
       {flagSection}
+      <DataChecks />
 
       {s.rough && s.rough.n > 0 && (
         <Section

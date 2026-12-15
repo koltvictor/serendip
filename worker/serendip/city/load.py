@@ -32,6 +32,7 @@ from .parse import (
     UNIT_CLASSES,
     floor_and_line,
     full_floor_floors,
+    in_scope_blocks,
     label_from_address,
     clean_addresses,
     owner_kind,
@@ -65,15 +66,14 @@ def _mode(values):
 def fetch_sales() -> tuple[list[dict], dict[int, str]]:
     nb = socrata.in_list(NEIGHBORHOODS)
     cls = socrata.in_list(UNIT_CLASSES)
-    annual = list(socrata.rows(
+    raw = list(socrata.rows(
         socrata.SALES_ANNUAL,
         f"borough='1' AND ({scope_where()}) AND building_class_at_time_of in({cls})",
-        "block,lot,neighborhood,apartment_number,address,building_class_at_time_of,sale_price,sale_date",
+        "block,lot,neighborhood,nta,apartment_number,address,building_class_at_time_of,sale_price,sale_date",
     ))
-    block_nb: dict[int, collections.Counter] = collections.defaultdict(collections.Counter)
-    for r in annual:
-        block_nb[int(r["block"])][r["neighborhood"]] += 1
-    blocks = {b: c.most_common(1)[0][0] for b, c in block_nb.items()}
+    annual, blocks = in_scope_blocks(raw)
+    log.info("DOF annual sales without an area code, kept by block: %d of %d",
+             sum(1 for r in annual if not (r.get("nta") or "").strip()), sum(1 for r in raw if not (r.get("nta") or "").strip()))
     rolling = [
         r for r in socrata.rows(
             socrata.SALES_ROLLING,
@@ -96,6 +96,7 @@ def fetch_sales() -> tuple[list[dict], dict[int, str]]:
                 "building_class": r["building_class_at_time_of"],
                 "label": (r.get("apartment_number") or "").strip() or label_from_address(r.get("address")),
                 "street_address": street_address(r.get("address")),
+                "untagged": source == "dof_annual" and not (r.get("nta") or "").strip(),
             })
     log.info("DOF sales: %d annual, %d rolling, %d unique, %d blocks", len(annual), len(rolling), len(out), len(blocks))
     return out, blocks
@@ -379,6 +380,7 @@ def run(database_url: str) -> dict:
         # Sales
         counts = collections.Counter()
         sale_rows = []
+        deed_confirmed: set[tuple] = set()  # a single-unit deed carries the same price
         kept = {r[0] for r in unit_rows}
         for i, s in enumerate(sales):
             u = units.get(s["bbl"])
@@ -408,8 +410,12 @@ def run(database_url: str) -> dict:
                     flags.append("executor")
                 if any(len(grantor_units[(u["condo_number"], k)]) >= DEVELOPER_MIN_UNITS for k in pf["grantor_keys"]):
                     flags.append("developer")
+                if lots_per_doc.get(doc_id, 1) == 1 and abs(m[1]["amount"] - s["price"]) <= 0.02 * s["price"]:
+                    deed_confirmed.add((s["bbl"], s["sale_date"], s["price"]))
             elif "nominal" not in flags:
                 flags.append("no_deed")  # usually a developer sale recorded before units got their own lots
+            if s.get("untagged") and ("developer" in flags or "no_deed" in flags):
+                flags.append("no_area")
             known = recorded or (s["sale_date"] + timedelta(days=30))
             sale_rows.append([s["bbl"], s["sale_date"], s["price"], s["source"], s["building_class"], doc_id, doc_type,
                               recorded, known, flags, u])
@@ -426,7 +432,11 @@ def run(database_url: str) -> dict:
             m = medians.get(u["condo_number"])
             if m and u["sqft"] and not any(f in EXCLUDING for f in flags):
                 ratio = r[2] / u["sqft"] / m
-                if ratio < OUTLIER_LOW or ratio > OUTLIER_HIGH:
+                # A very high price its own deed confirms is real (a penthouse, a roof deck), not an error:
+                # it counts for its own unit only (engine: Sale.unusual).
+                if ratio > OUTLIER_HIGH and (r[0], r[1], r[2]) in deed_confirmed:
+                    flags.append("unusual")
+                elif ratio < OUTLIER_LOW or ratio > OUTLIER_HIGH:
                     flags.append("outlier")
             excluded = any(f in EXCLUDING for f in flags)
             r[10] = excluded

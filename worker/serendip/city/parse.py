@@ -40,7 +40,9 @@ DEED_TYPES = ("DEED", "DEEDO", "CORRD", "DEED, RC", "DEED, LE", "CONDEED", "DEED
 CORRECTION_TYPES = ("CORRD", "DEED COR")
 
 # Sale flags. The first group removes a sale from the comparables.
-EXCLUDING = ("nominal", "partial", "multi_lot", "correction", "same_party", "referee", "outlier")
+# no_area: a developer's sale on a row the city left without an area code. These rows are mostly first
+# sales in buildings too new to be placed; kept, they made estimates worse (8.19% to 8.63% typical miss).
+EXCLUDING = ("nominal", "partial", "multi_lot", "correction", "same_party", "referee", "outlier", "no_area")
 NOMINAL_MAX = 10_000
 # A sale priced below 40% or above 250% of its building's median $/sf is not a usable comparable.
 OUTLIER_LOW, OUTLIER_HIGH = 0.4, 2.5
@@ -128,11 +130,27 @@ def clean_addresses(primary: str | None, others) -> tuple[str | None, list[str]]
 
 
 def scope_where() -> str:
-    """Socrata filter for the annual sales: each DOF label only inside its own areas."""
+    """Socrata filter for the annual sales: each DOF label only inside its own areas, plus rows the city
+    left without an area code (about 2-3% of sales), which in_scope_blocks then places by their block."""
     q = lambda v: "'" + v.replace("'", "''") + "'"
-    return " OR ".join(
+    tagged = " OR ".join(
         f"(neighborhood={q(nb)} AND nta in({','.join(q(a) for a in NTAS[nb])}))" for nb in NEIGHBORHOODS
     )
+    return f"{tagged} OR (nta IS NULL AND neighborhood in({','.join(q(nb) for nb in NEIGHBORHOODS)}))"
+
+
+def in_scope_blocks(rows: list[dict]) -> tuple[list[dict], dict[int, str]]:
+    """Blocks are placed by the rows that carry an area code; a row without one is kept only when its
+    block is one of those (tax blocks sit inside a single area). Returns the kept rows and each block's
+    most common DOF neighborhood label."""
+    counts: dict[int, dict[str, int]] = {}
+    for r in rows:
+        if (r.get("nta") or "").strip():
+            c = counts.setdefault(int(r["block"]), {})
+            c[r["neighborhood"]] = c.get(r["neighborhood"], 0) + 1
+    blocks = {b: max(c, key=c.get) for b, c in counts.items()}
+    kept = [r for r in rows if (r.get("nta") or "").strip() or int(r["block"]) in blocks]
+    return kept, blocks
 
 
 _ENTITY = re.compile(r"\b(LLC|L L C|INC|CORP|CORPORATION|TRUST|LP|L P|LLP|COMPANY|PARTNERS|PARTNERSHIP|ASSOCIATES|BANK|HOLDINGS|FUND|REALTY|DEVELOPMENT|OWNER|VENTURES)\b")

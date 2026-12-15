@@ -141,3 +141,16 @@ def test_full_floor_buildings_number_units_by_floor():
     assert full_floor_floors({"a": "2", "b": "3", "c": "4A"}, 10) == {}  # not one apartment per floor
     assert full_floor_floors({"a": "2", "b": "2"}, 10) == {}  # a number used twice
     assert full_floor_floors({"a": "3"}, 10) == {}  # one unit tells us nothing
+
+
+def test_rows_without_an_area_code_are_placed_by_block():
+    # 153 Chambers #5 sold for $5.65M in July 2023; the city left that row's area code blank.
+    from serendip.city.parse import in_scope_blocks
+    rows = [
+        {"block": "140", "neighborhood": "TRIBECA", "nta": "MN0102", "lot": "1304", "sale_price": "1950000"},
+        {"block": "140", "neighborhood": "TRIBECA", "nta": None, "lot": "1305", "sale_price": "5650000"},
+        {"block": "999", "neighborhood": "TRIBECA", "nta": None, "lot": "1001", "sale_price": "2000000"},
+    ]
+    kept, blocks = in_scope_blocks(rows)
+    assert [r["lot"] for r in kept] == ["1304", "1305"]
+    assert blocks == {140: "TRIBECA"}

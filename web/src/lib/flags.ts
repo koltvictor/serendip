@@ -10,6 +10,8 @@ export const FLAG_LABELS: Record<string, string> = {
   same_party: "Same people on both sides",
   referee: "Foreclosure sale",
   outlier: "Price far outside the building's range",
+  no_area: "Developer sale on a city record with no area code (left out: tested worse)",
+  unusual: "Far above the building, confirmed by its deed: counts for this unit only",
 };
 
 /** What one of us can say about an estimate or a sale. */

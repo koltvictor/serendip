@@ -142,8 +142,8 @@ function ForSale({ rows: raw, bars, deals }: { rows: ListingRow[]; bars: Awaited
           {
             label: "Clear the bar after work",
             help: "deal_verdict",
-            value: int(inRange.filter(({ l }) => deals.get(l.id)?.verdict === "clears").length),
-            note: `${int(inRange.filter(({ l }) => deals.get(l.id)?.verdict === "close").length)} close`,
+            value: int(inRange.filter(({ l, v }) => v.kind !== "check" && deals.get(l.id)?.verdict === "clears").length),
+            note: `${int(inRange.filter(({ l, v }) => v.kind !== "check" && deals.get(l.id)?.verdict === "close").length)} close`,
           },
           {
             label: "No estimate",
@@ -196,7 +196,9 @@ function ForSale({ rows: raw, bars, deals }: { rows: ListingRow[]; bars: Awaited
                       <VerdictLabel v={v} />
                     </td>
                     <td className="r">
-                      {deals.get(l.id) && l.bbl ? (
+                      {v.kind === "check" ? (
+                        <span className="text-faint">—</span>
+                      ) : deals.get(l.id) && l.bbl ? (
                         <Link href={`/units/${l.bbl}#deal`} className="hover:underline hover:underline-offset-2">
                           <DealLabel d={deals.get(l.id)!} />
                         </Link>

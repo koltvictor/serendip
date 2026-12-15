@@ -81,3 +81,22 @@ def test_rough_estimate_unaffected_by_a_missing_floor():
     assert typical and unknown and abs(typical["predicted_price"] / unknown["predicted_price"] - 1) < 0.001
     # The building's own floorless sales don't move with the floor; only the small neighborhood share does.
     assert 1.0 < higher["predicted_price"] / typical["predicted_price"] < 1.02
+
+
+def test_an_unusual_sale_counts_for_its_own_unit_only():
+    # 153 Chambers: three ordinary sales at about $1,300/sq ft, and unit 5's deed-confirmed $3,400/sq ft.
+    sales = _neighborhood()
+    for i, (d, price) in enumerate([(date(2024, 6, 7), 1_300_000), (date(2025, 6, 25), 1_350_000), (date(2025, 9, 1), 1_250_000)]):
+        sales.append(Sale(id=10 + i, bbl=f"b{i}", building_id=1, neighborhood="SoHo", sale_date=d, known_date=d,
+                          price=price, sqft=1000, floor=3 + i, line=None, market_value=None, flags=[]))
+    sales.append(Sale(id=20, bbl="ph", building_id=1, neighborhood="SoHo", sale_date=date(2023, 7, 12),
+                      known_date=date(2023, 7, 12), price=3_400_000, sqft=1000, floor=5, line=None, market_value=None,
+                      flags=["unusual"]))
+    v = Valuer(sales)
+    v.fit(date(2026, 1, 1))
+    other = v.estimate(Target("b9", 1, "SoHo", 1000, 4, None, None), date(2026, 1, 1))
+    assert other is not None and all(c["sale_id"] != 20 for c in other["comps"])
+    assert other["predicted_price"] < 1_600_000
+    own = v.estimate(Target("ph", 1, "SoHo", 1000, 5, None, None), date(2026, 1, 1))
+    assert own is not None and [c["sale_id"] for c in own["comps"]] == [20]
+    assert 3_000_000 < own["predicted_price"] < 3_800_000  # its own price, moved with the neighborhood

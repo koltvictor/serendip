@@ -67,10 +67,13 @@ export default async function BriefPage() {
     ]),
   );
   const sorted = inRange.map((r) => ({ ...r, d: deals.get(r.l.id) ?? null }));
-  const clears = sorted.filter(({ d }) => d?.verdict === "clears").sort((a, b) => b.d!.profit - a.d!.profit);
+  // A listing whose price and estimate are far apart is a data question first, never a deal.
+  const clears = sorted.filter(({ v, d }) => v.kind !== "check" && d?.verdict === "clears").sort((a, b) => b.d!.profit - a.d!.profit);
   const cheapAll = sorted.filter(({ v }) => v.kind === "cheap");
   const cheap = cheapAll.filter(({ d }) => d?.verdict !== "clears");
-  const close = sorted.filter(({ v, d }) => (v.kind === "close" || d?.verdict === "close") && d?.verdict !== "clears" && v.kind !== "cheap");
+  const close = sorted.filter(
+    ({ v, d }) => v.kind !== "check" && (v.kind === "close" || d?.verdict === "close") && d?.verdict !== "clears" && v.kind !== "cheap",
+  );
   const setting = (key: string) => Number(bar.rows.find((r) => r.key === key)?.value ?? 0);
 
   return (

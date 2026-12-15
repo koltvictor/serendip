@@ -22,7 +22,7 @@ import statistics
 from dataclasses import dataclass, field
 from datetime import date
 
-MODEL_VERSION = "v1.2-floors-own-sale"
+MODEL_VERSION = "v1.3-stable-index"
 
 
 @dataclass(frozen=True)
@@ -70,6 +70,12 @@ class Sale:
     @property
     def developer(self) -> bool:
         return "developer" in self.flags or "no_deed" in self.flags
+
+    @property
+    def unusual(self) -> bool:
+        """Priced far above its building and confirmed by its own deed: a penthouse, a roof deck. It counts
+        for its own unit only; as a comparable it pulled other units up (8.28% to 8.50% typical miss)."""
+        return "unusual" in self.flags
 
 
 @dataclass
@@ -120,7 +126,7 @@ class Valuer:
         """Floor and size effects within a building and year, from sales known before `before`."""
         groups = collections.defaultdict(list)
         for s in self.sales:
-            if s.known_date < before and s.floor is not None:
+            if s.known_date < before and s.floor is not None and not s.unusual:
                 groups[(s.building_id, s.sale_date.year)].append(s)
         xs, ys = [], []
         for g in groups.values():
@@ -146,12 +152,16 @@ class Valuer:
 
     # --- neighborhood price index (log $/sf, rolling four quarters) --------
     def index(self, as_of: date) -> dict[tuple[str, int], float]:
+        # Built from sales public before the first of the month. Before December 2026 the cache was keyed by
+        # quarter but filled with whatever day asked first, so the same data in a different order gave
+        # different estimates (the typical miss moved by up to 0.3 points between identical runs).
+        cutoff = as_of.replace(day=1)
         key = quarter(as_of)
-        if key in self._index_cache:
-            return self._index_cache[key]
+        if cutoff in self._index_cache:
+            return self._index_cache[cutoff]
         grouped = collections.defaultdict(list)
         for s in self.sales:
-            if s.known_date <= as_of:
+            if s.known_date < cutoff and not s.unusual:
                 grouped[(s.neighborhood, quarter(s.sale_date))].append(s.lpsf)
         idx: dict[tuple[str, int], float] = {}
         for nb in {k[0] for k in grouped}:
@@ -162,7 +172,7 @@ class Valuer:
                     idx[(nb, q)] = statistics.median(values)
                 elif (nb, q - 1) in idx:
                     idx[(nb, q)] = idx[(nb, q - 1)]
-        self._index_cache[key] = idx
+        self._index_cache[cutoff] = idx
         return idx
 
     # --- rough estimates for buildings that rarely sell --------------------
@@ -175,13 +185,14 @@ class Valuer:
 
     def _neighborhood_effect(self, neighborhood: str, as_of: date, idx: dict) -> tuple[float, float] | None:
         """The neighborhood's typical normalized level, and the typical floor of the sales behind it."""
-        key = (quarter(as_of), neighborhood)
+        cutoff = as_of.replace(day=1)  # same reason as the index: one answer per month, whatever asks first
+        key = (cutoff, neighborhood)
         if key not in self._prior_cache:
             p = self.params
             pool = [
                 s for s in self.sales
-                if s.neighborhood == neighborhood and s.known_date <= as_of and not s.developer
-                and s.floor is not None and (as_of - s.sale_date).days <= p.rough_max_age_years * 365.25
+                if s.neighborhood == neighborhood and s.known_date < cutoff and not s.developer and not s.unusual
+                and s.floor is not None and (cutoff - s.sale_date).days <= p.rough_max_age_years * 365.25
             ]
             effects = [e for s in pool for e in [self._effect(s, idx, s.floor)] if e is not None]
             self._prior_cache[key] = (
@@ -201,9 +212,16 @@ class Valuer:
             c for c in self._by_building.get(t.building_id, [])
             if c.known_date <= as_of and not (t.before and c.sale_date >= t.before)
             and 0 <= (as_of - c.sale_date).days <= p.rough_max_age_years * 365.25
+            and not (c.unusual and c.bbl != t.bbl)
         ]
         if not own:
             return None
+        # A unit whose own sale was far above its building (and confirmed by its deed) isn't like the others,
+        # and they aren't like it: its estimate comes from its own sales alone, with no neighborhood pull.
+        unusual_unit = any(c.unusual and c.bbl == t.bbl for c in own)
+        if unusual_unit:
+            own = [c for c in own if c.bbl == t.bbl]
+        shrink = 0.0 if unusual_unit else p.rough_shrink
         # A unit with no floor on record is taken to be on its building's typical floor (or the neighborhood's),
         # and a sale with no floor on the unit's floor, so a missing floor can't move the estimate by itself.
         known_floors = [c.floor for c in own if c.floor is not None]
@@ -221,17 +239,18 @@ class Valuer:
         if not reads:
             return None
         weight = sum(w for _e, w, _a, _c in reads)
-        effect = (sum(e * w for e, w, _a, _c in reads) + p.rough_shrink * prior) / (weight + p.rough_shrink)
+        effect = (sum(e * w for e, w, _a, _c in reads) + shrink * prior) / (weight + shrink)
         unit_terms = self.floor_coef * t_floor + self.size_coef * math.log(t.sqft)
         log_psf = now_level + effect + unit_terms
         price = math.exp(log_psf) * t.sqft
-        total = weight + p.rough_shrink
+        total = weight + shrink
         comps = [
             {"sale_id": c.id, "weight": round(w / total, 3), "adjusted_psf": round(math.exp(now_level + e + unit_terms))}
             for e, w, _a, c in sorted(reads, key=lambda r: -r[1])[:11]
         ]
-        comps.append({"sale_id": None, "weight": round(p.rough_shrink / total, 3),
-                      "adjusted_psf": round(math.exp(now_level + prior + unit_terms))})
+        if shrink:
+            comps.append({"sale_id": None, "weight": round(shrink / total, 3),
+                          "adjusted_psf": round(math.exp(now_level + prior + unit_terms))})
         return {
             "predicted_price": round(price),
             "predicted_psf": round(math.exp(log_psf)),
@@ -251,8 +270,14 @@ class Valuer:
         idx = self.index(as_of)
         now_level = idx.get((t.neighborhood, quarter(as_of)))
         psf_reads, mv_reads = [], []
-        for c in self._by_building.get(t.building_id, []):
+        building = self._by_building.get(t.building_id, [])
+        if any(c.unusual and c.bbl == t.bbl and c.known_date <= as_of and not (t.before and c.sale_date >= t.before)
+               for c in building):
+            return None  # its own sales alone, in predict_rough
+        for c in building:
             if c.known_date > as_of or (t.before and c.sale_date >= t.before):
+                continue
+            if c.unusual and c.bbl != t.bbl:
                 continue
             age = (as_of - c.sale_date).days / 365.25
             if age > p.max_age_years or age < 0:

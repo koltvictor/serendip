@@ -32,8 +32,10 @@ export function VerdictLabel({ v }: { v: Verdict }) {
       ? "font-[650] text-patina"
       : v.kind === "close"
         ? "font-[560] text-ink"
-        : v.kind === "none"
-          ? "text-faint"
-          : "text-slate";
+        : v.kind === "check"
+          ? "font-[560] text-oxide"
+          : v.kind === "none"
+            ? "text-faint"
+            : "text-slate";
   return <span className={style}>{v.label}</span>;
 }

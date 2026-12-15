@@ -18,6 +18,7 @@ export type ListingRow = {
   beds: number | null;
   baths: number | null;
   sqft: number | null;
+  home_type: string | null;
   status: string;
   first_seen: Date;
   last_seen: Date;
@@ -39,7 +40,7 @@ export type ListingRow = {
 export const LISTING_SELECT = `
   select l.id::text, l.street_address, l.unit_label, l.match, l.bbl, l.building_id::text, b.address as building_address,
          b.neighborhood, u.unit_label as city_unit_label, u.sqft::float as city_sqft,
-         l.ask_price::float, l.first_price::float, l.beds::float, l.baths::float, l.sqft, l.status,
+         l.ask_price::float, l.first_price::float, l.beds::float, l.baths::float, l.sqft, l.home_type, l.status,
          l.first_seen, l.last_seen, l.price_changed_at, l.sources, l.history,
          l.ended_on, l.ended_reason, l.sold_price::float, l.ask_at_sale::float, l.estimate_at_listing::float,
          p.predicted_price::float, p.low_price::float, p.high_price::float, p.confidence, p.method
@@ -105,22 +106,27 @@ export const CHECK_GAP = 0.5;
  */
 export function verdict(l: ListingRow, bars: Bars): Verdict {
   if (l.predicted_price == null || l.ask_price == null) {
+    const coop = l.match === "none" && l.home_type === "co-op";
     const detail =
       l.ask_price == null
         ? "The alert didn't show a price."
-        : l.match === "none"
-          ? "This building isn't in our records as a condo: usually a new development or conversion, a co-op, or outside the five neighborhoods."
-          : l.match === "building"
-            ? "The building is in our records, but this unit number isn't."
-            : "Not enough sales in the building to estimate this unit.";
+        : coop
+          ? "The listing says it's a co-op. Serendip only values condos for now."
+          : l.match === "none"
+            ? "This building isn't in our records as a condo: usually a new development or conversion, a co-op, or outside the five neighborhoods."
+            : l.match === "building"
+              ? "The building is in our records, but this unit number isn't."
+              : "Not enough sales in the building to estimate this unit.";
     const short =
       l.ask_price == null
         ? "No price in the alert"
-        : l.match === "none"
-          ? "Not a condo in city records yet"
-          : l.match === "building"
-            ? "Unit number not in city records"
-            : "Too few sales to estimate";
+        : coop
+          ? "A co-op"
+          : l.match === "none"
+            ? "Not a condo in city records yet"
+            : l.match === "building"
+              ? "Unit number not in city records"
+              : "Too few sales to estimate";
     return { kind: "none", label: "No estimate", detail, short, gap: null, bar: null };
   }
   const gap = (l.predicted_price - l.ask_price) / l.predicted_price;

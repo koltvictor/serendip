@@ -114,9 +114,13 @@ def test_fixtures_hold_no_tokens():
     from email import policy
 
     for path in ALERTS.glob("*.eml"):
-        html = email.message_from_bytes(path.read_bytes(), policy=policy.default).get_body(("html",)).get_content()
-        assert not re.search(r"eyJ[A-Za-z0-9_\-]{10,}", html), path.name
-        assert not re.search(r"upn=(?!REDACTED)", html), path.name
+        msg = email.message_from_bytes(path.read_bytes(), policy=policy.default)
+        for part in ("html", "plain"):
+            body = msg.get_body((part,))
+            content = body.get_content() if body is not None else ""
+            assert not re.search(r"eyJ[A-Za-z0-9_\-]{10,}", content), path.name
+            assert not re.search(r"upn=(?!REDACTED)", content), path.name
+            assert not re.search(r"[?&](?:amp;)?_e=", content), path.name  # StreetEasy's per-reader link token
 
 
 def test_citysnap_single_listing_alert():
@@ -158,3 +162,27 @@ def test_struck_price_goes_where_it_belongs():
     # Already seen: nothing added
     seen = [{"at": listed.isoformat(), "price": 5_950_000, "source": "x"}, *history]
     assert with_struck_prices(seen, [(5_950_000, t, "cityrealty")], listed) == seen
+
+
+def test_streeteasy_digest():
+    # "Saved search update": two new to market, three with changes. The listing pages come from the
+    # plain-text copy, because every HTML link is a click tracker.
+    reading = read("streeteasy_digest")
+    assert reading.source == "streeteasy" and reading.why == "listings" and len(reading.observations) == 5
+    by_unit = {o.unit: o for o in reading.observations}
+    o = by_unit["2B"]
+    assert (o.street, o.price, o.beds, o.baths, o.sqft, o.event, o.home_type) == (
+        "45 White Street", 4_995_000, 2, 3, 1891, "new", "condo")
+    assert o.url == "https://streeteasy.com/sale/1860603" and o.source_id == "1860603"
+    assert listing_key(o.street, o.unit) == "45WHITEST|2B"
+    warren = by_unit["510"]
+    assert (warren.street, warren.price, warren.sqft, warren.event, warren.label) == (
+        "101 Warren Street", 4_295_000, 2004, "seen", "Open House")
+    assert by_unit["4A"].home_type == "co-op"
+    assert (by_unit["18L"].beds, by_unit["18L"].sqft) == (0, None)  # a studio, size not given
+
+
+def test_streeteasy_account_mail_is_not_a_listing():
+    raw = (b"From: StreetEasy <noreply@email.streeteasy.com>\r\nTo: in@serendip.gallery\r\nSubject: Welcome\r\n"
+           b"Content-Type: text/html; charset=utf-8\r\n\r\n<html><body><p>Welcome to StreetEasy</p></body></html>")
+    assert read_alert(raw).why == "not_alert"

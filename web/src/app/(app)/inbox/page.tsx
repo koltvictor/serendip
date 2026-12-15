@@ -30,7 +30,7 @@ function readAs(row: Row): { text: string; strong?: boolean; warn?: boolean } {
     const n = row.reader?.listings ?? 0;
     return { text: `${n} ${n === 1 ? "listing" : "listings"}`, strong: true };
   }
-  if (why === "sender") return { text: "Not a listing site" };
+  if (why === "sender") return { text: "Not sent by a listing site" };
   if (why === "not_alert") return { text: "Not a listing" };
   return { text: "Couldn't read", warn: true };
 }
@@ -67,7 +67,7 @@ export default async function InboxPage() {
       <div className="mt-7">
         {main.rows.length === 0 ? (
           <Empty title="No listing alerts yet">
-            Point a saved search at in@serendip.gallery, or forward a listing alert to it.
+            Point a saved search at in@serendip.gallery. Forwarded alerts are kept but not read, so have the site send them directly.
           </Empty>
         ) : (
           <MailTable rows={main.rows} />

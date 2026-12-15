@@ -20,12 +20,13 @@ from bs4 import BeautifulSoup, Tag
 READER_VERSION = "2"  # 2: Citysnap single-listing alerts; CityRealty listing date and struck price
 
 # Sender domain -> site. A site appears here only once its alerts have a tested reader.
-SITES = {"compass.com": "compass", "cityrealty.com": "cityrealty", "citysnap.com": "citysnap"}
+SITES = {"compass.com": "compass", "cityrealty.com": "cityrealty", "citysnap.com": "citysnap",
+         "streeteasy.com": "streeteasy"}
 
 
 @dataclass
 class Observation:
-    source: str                # compass | cityrealty | citysnap
+    source: str                # compass | cityrealty | citysnap | streeteasy
     street: str                # "45 White Street"
     unit: str | None           # "5A", as the site writes it
     price: int | None          # the asking price shown now
@@ -68,7 +69,8 @@ def read_alert(raw: bytes) -> Reading:
     if body is None:
         return Reading(site, False, [], "not_alert", "Not a listing alert")
     soup = BeautifulSoup(body.get_content(), "html.parser")
-    is_alert, observations = READERS[site](soup)
+    plain = msg.get_body(preferencelist=("plain",))
+    is_alert, observations = READERS[site](soup, plain.get_content() if plain is not None else "")
     if not is_alert:
         return Reading(site, False, [], "not_alert", "Not a listing alert (account or marketing email)")
     observations = _unique(observations)
@@ -80,7 +82,7 @@ def read_alert(raw: bytes) -> Reading:
 
 # --- Compass --------------------------------------------------------------------------------
 
-def _compass(soup: BeautifulSoup) -> tuple[bool, list[Observation]]:
+def _compass(soup: BeautifulSoup, _text: str = "") -> tuple[bool, list[Observation]]:
     cards = soup.select("tr.listingComponentV2")
     is_alert = bool(cards) or "saved-search" in str(soup)
     out = []
@@ -115,7 +117,7 @@ _CITYREALTY_BLOCKS = (("listing-block-recent", "new"), ("listing-block-reduction
                       ("listing-block-more", "seen"))
 
 
-def _cityrealty(soup: BeautifulSoup) -> tuple[bool, list[Observation]]:
+def _cityrealty(soup: BeautifulSoup, _text: str = "") -> tuple[bool, list[Observation]]:
     blocks = [(soup.find(id=block_id), event) for block_id, event in _CITYREALTY_BLOCKS]
     is_alert = any(block is not None for block, _ in blocks)
     out = []
@@ -179,7 +181,7 @@ def _inner_url(href: str) -> str | None:
 _CITYSNAP_PROPERTY = re.compile(r"citysnap\.com/.+/(?:property|listing)/(\d+)")
 
 
-def _citysnap(soup: BeautifulSoup) -> tuple[bool, list[Observation]]:
+def _citysnap(soup: BeautifulSoup, _text: str = "") -> tuple[bool, list[Observation]]:
     is_alert = "saved-search-alert" in str(soup)
     out = []
     for link in soup.find_all("a", href=_CITYSNAP_PROPERTY):
@@ -203,7 +205,52 @@ def _citysnap(soup: BeautifulSoup) -> tuple[bool, list[Observation]]:
     return is_alert, out
 
 
-READERS = {"compass": _compass, "cityrealty": _cityrealty, "citysnap": _citysnap}
+# --- StreetEasy -----------------------------------------------------------------------------
+
+# Every link in the HTML goes through a click tracker that hides the listing. The plain-text copy of the
+# same email gives each listing's own page (https://streeteasy.com/sale/<id>) right after its address.
+_STREETEASY_PAGE = re.compile(r"https://streeteasy\.com/(sale|rental)/(\d+)")
+_STREETEASY_TYPE = re.compile(r"^(condop|condo|co-?op|townhouse|house|multi-family|rental)\b", re.I)
+
+
+def _streeteasy(soup: BeautifulSoup, text: str = "") -> tuple[bool, list[Observation]]:
+    cards = soup.select("table.ListingCard")
+    is_alert = bool(cards) or "saved search" in soup.get_text(" ").lower()
+    flat = " ".join(text.split())
+    out = []
+    for card in cards:
+        address_el = card.select_one(".ListingCard-info--address")
+        if address_el is None:
+            continue
+        address = address_el.get_text(" ", strip=True)
+        card_text = card.get_text(" ", strip=True)
+        area = card.select_one(".ListingCard-info--area")
+        kind = _STREETEASY_TYPE.match(area.get_text(" ", strip=True)) if area else None
+        page = re.search(re.escape(" ".join(address.split())) + r".*?" + _STREETEASY_PAGE.pattern, flat)
+        if _is_rental(card_text) or (kind and kind.group(1).lower() == "rental") or (page and page.group(1) == "rental"):
+            continue
+        # A card sits under "NEW" (new to market) or "UPDATED", whose own label says what changed.
+        update = card.select_one(".ListingCard-info--updatesLabelsContainer")
+        label = update.get_text(" ", strip=True) if update else None
+        section = card.find_previous(string=lambda s: s.strip() in ("NEW", "UPDATED"))
+        event = event_from(label)
+        if event == "seen" and section is not None and section.strip() == "NEW":
+            event = "new"
+        price_el = card.select_one(".ListingCard-info--price") or card
+        struck = price_el.find(["strike", "s", "del"])
+        street, unit = split_address(address)
+        out.append(Observation(
+            source="streeteasy", street=street, unit=unit, price=current_price(price_el), event=event,
+            url=f"https://streeteasy.com/{page.group(1)}/{page.group(2)}" if page else None,
+            source_id=page.group(2) if page else None, label=label or (section.strip() if section else None),
+            home_type=kind.group(1).lower().replace("coop", "co-op") if kind else None,
+            was_price=money(struck.get_text(" ", strip=True)) if struck else None,
+            **_specs(card_text),
+        ))
+    return is_alert, out
+
+
+READERS = {"compass": _compass, "cityrealty": _cityrealty, "citysnap": _citysnap, "streeteasy": _streeteasy}
 
 
 # --- Shared rules ---------------------------------------------------------------------------

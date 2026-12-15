@@ -1,8 +1,12 @@
 import Link from "next/link";
 
+import { DealLabel } from "@/components/deal";
+import { Explain } from "@/components/explain";
 import { SiteLinks } from "@/components/listing";
 import { ButtonLink, Facts, PageHeader, Section, TablePanel } from "@/components/ui";
 import { one, query } from "@/lib/db";
+import { dealFor, loadAssumptions, loadTypicalMiss, loadUnitDealData } from "@/lib/deal-data";
+import type { Deal } from "@/lib/deals";
 import { int, pct, usdShort } from "@/lib/flags";
 import { formatAgo, formatBytes, formatDate, formatUsd } from "@/lib/format";
 import {
@@ -49,9 +53,24 @@ export default async function BriefPage() {
     loadBars(),
     query<ListingRow>(`${LISTING_SELECT} where l.status = 'active'`),
   ]);
-  const sorted = sortListings(listings.rows, bars).filter(({ l }) => inPriceRange(l, bars));
-  const cheap = sorted.filter(({ v }) => v.kind === "cheap");
-  const close = sorted.filter(({ v }) => v.kind === "close");
+  const inRange = sortListings(listings.rows, bars).filter(({ l }) => inPriceRange(l, bars));
+  const priced = inRange.filter(({ l }) => l.bbl && l.ask_price != null && l.predicted_price != null);
+  const [dealData, assumptions, miss] = await Promise.all([
+    loadUnitDealData(priced.map(({ l }) => l.bbl!)),
+    loadAssumptions(),
+    loadTypicalMiss(),
+  ]);
+  const deals = new Map<string, Deal | null>(
+    priced.map(({ l }) => [
+      l.id,
+      dealFor(dealData.get(l.bbl!), l.ask_price, l.predicted_price, l.method === "rough" ? miss.rough : miss.comps, assumptions, l.sqft),
+    ]),
+  );
+  const sorted = inRange.map((r) => ({ ...r, d: deals.get(r.l.id) ?? null }));
+  const clears = sorted.filter(({ d }) => d?.verdict === "clears").sort((a, b) => b.d!.profit - a.d!.profit);
+  const cheapAll = sorted.filter(({ v }) => v.kind === "cheap");
+  const cheap = cheapAll.filter(({ d }) => d?.verdict !== "clears");
+  const close = sorted.filter(({ v, d }) => (v.kind === "close" || d?.verdict === "close") && d?.verdict !== "clears" && v.kind !== "cheap");
   const setting = (key: string) => Number(bar.rows.find((r) => r.key === key)?.value ?? 0);
 
   return (
@@ -63,19 +82,30 @@ export default async function BriefPage() {
         )}% on everything put in, after every cost.`}
       />
 
-      {cheap.length > 0 ? (
+      {clears.length > 0 && (
+        <Section
+          title={`Clear the bar after the work: ${clears.length}`}
+          note="Bought at the asking price, with the work it needs and every tax, fee and month of carrying costs paid, the profit at resale still clears the bar. Open one to see every line."
+        >
+          <DealTable rows={clears} />
+        </Section>
+      )}
+
+      {cheap.length > 0 && (
         <Section
           title={`Priced below value: ${cheap.length}`}
-          note="Listed further below today's estimate than the estimate's own error can explain. Profit math with renovation and costs comes next; for now this is price against value."
+          note={`Listed further below today's estimate than the estimate's own error can explain, before any work.${cheapAll.length > cheap.length ? " Listings in the list above aren't repeated." : ""}`}
         >
           <DealTable rows={cheap} />
         </Section>
-      ) : (
+      )}
+
+      {clears.length === 0 && cheapAll.length === 0 && (
         <section className="mt-7 rounded-md border border-mortar bg-panel px-5 py-7 sm:px-7">
-          <p className="text-[18px] font-[600] tracking-[-0.01em]">Nothing priced below value yet</p>
+          <p className="text-[18px] font-[600] tracking-[-0.01em]">Nothing clears the bar yet</p>
           <p className="mt-1 max-w-[62ch] text-slate">
             {listings.rows.length > 0
-              ? `${int(listings.rows.length)} ${listings.rows.length === 1 ? "listing" : "listings"} read so far. None in your ${usdShort(bars.min)} to ${usdShort(bars.max)} range is far enough below its estimate to count as cheap.`
+              ? `${int(listings.rows.length)} ${listings.rows.length === 1 ? "listing" : "listings"} read so far. None in your ${usdShort(bars.min)} to ${usdShort(bars.max)} range is far enough below its estimate, or leaves enough profit after the work.`
               : `Listings from your saved searches are read within five minutes of arriving. Each one is checked against today's estimates for ${int(scope?.units ?? 0)} units in ${int(scope?.buildings ?? 0)} buildings.`}
           </p>
           <div className="mt-5 flex flex-wrap gap-2">
@@ -86,7 +116,7 @@ export default async function BriefPage() {
       )}
 
       {close.length > 0 && (
-        <Section title={`Close: ${close.length}`} note="Below the estimate, but just short of the bar. Worth watching for a price cut.">
+        <Section title={`Close: ${close.length}`} note="Just short of either bar: price against value, or profit after the work. Worth watching for a price cut.">
           <DealTable rows={close} />
         </Section>
       )}
@@ -138,22 +168,23 @@ export default async function BriefPage() {
   );
 }
 
-function DealTable({ rows }: { rows: { l: ListingRow; v: Verdict }[] }) {
+function DealTable({ rows }: { rows: { l: ListingRow; v: Verdict; d: Deal | null }[] }) {
   return (
-    <TablePanel minWidth={640} phoneMinWidth={480}>
+    <TablePanel minWidth={760} phoneMinWidth={520}>
       <table className="data">
         <thead>
           <tr>
             <th>Listing</th>
             <th className="r">Asking</th>
             <th className="r wide">Estimate</th>
-            <th className="r">Against estimate</th>
+            <th className="r"><Explain term="against_estimate">Against estimate</Explain></th>
+            <th className="r"><Explain term="deal_profit">After the work</Explain></th>
             <th className="wide">Listed</th>
             <th className="wide">Sites</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map(({ l, v }) => (
+          {rows.map(({ l, v, d }) => (
             <tr key={l.id}>
               <td>
                 {l.bbl ? (
@@ -171,6 +202,15 @@ function DealTable({ rows }: { rows: { l: ListingRow; v: Verdict }[] }) {
                 {usdShort(l.predicted_price)}
               </td>
               <td className="r whitespace-nowrap font-medium">{gapWords(v.gap)}</td>
+              <td className="r">
+                {d && l.bbl ? (
+                  <Link href={`/units/${l.bbl}#deal`} className="hover:underline hover:underline-offset-2">
+                    <DealLabel d={d} />
+                  </Link>
+                ) : (
+                  <DealLabel d={null} />
+                )}
+              </td>
               <td className="wide whitespace-nowrap text-slate">{formatDate(l.first_seen)}</td>
               <td className="wide">
                 <SiteLinks sources={l.sources} />

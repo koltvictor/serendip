@@ -92,20 +92,28 @@ Section 7 comes from listing history and ACRIS.
 - Expected closing price: listing outcomes record, for each listing that sells, the asking price on the
   day it sold and the sale price. Once enough have sold, the typical gap per building and neighborhood
   becomes this number.
-- Renovated value: needs condition (section 4), which needs listing descriptions and photos.
+- Renovated value: today's estimate plus a starting-guess premium by renovation scope (Settings), held to
+  the building's top recent $/sf. Condition comes from pasted listing text or from us; once enough sales
+  are marked renovated or original, the premium gets measured instead of guessed.
 
 **By section**
 1. The building. For estimates from a building's own sales, the building's own factors (service,
    amenities, carrying costs, finances) are already in the price. They matter for rough estimates and for
-   comparing buildings. Open common-charge liens per building and developer-held units are read now.
-   Still to add from public data: real estate taxes and abatements (DOF), Local Law 97 exposure.
-2. Location. Same-building comparisons absorb it. Flood zone, landmark district, school zone, PLUTO
-   development rights and DOB permits are all public: candidates for the trap checks on a deal.
+   comparing buildings. Open common-charge liens per building and developer-held units are read now, and
+   so are each unit's taxes (DOF taxable value), its 421-a/J-51 breaks and when they end, the facade
+   inspection status, open DOB violations, penalties owed, and a Local Law 97 estimate from the
+   building's energy report with the law's own coefficients. Common charges come from pasted listings.
+2. Location. Same-building comparisons absorb it. Flood zone (2007 and 2015 FEMA maps), landmark and
+   historic district, and lots on the block with much more zoning room than is built (PLUTO) are checks
+   on every building. School zones are still to add.
 3. The unit. Size and floor are read now (floor also from full-floor numbering, "2" to "10"). Bedrooms,
-   baths (2.5 is kept), and square footage come in with listing alerts. Outdoor space, exposure, view,
-   ceiling height and layout need the listing's description and floor plan, stated facts only.
-4. Condition. Needs the listing's description and photos. Alerts don't carry them.
+   baths (2.5 is kept), and square footage come in with listing alerts. Pasted listing text adds outdoor
+   space, exposure, ceiling height, washer/dryer, keyed elevator and the like, stated facts only, each
+   shown with its words. Layout still needs the floor plan.
+4. Condition. From pasted listing text ("gut renovated", "estate condition") or set by us on the unit
+   page; sales can be marked renovated or original. Alerts don't carry it.
 5. Legal status. SoHo/NoHo live/work notes show on building pages; certificate of occupancy is in DOB data.
 6. Market and timing. The neighborhood price index is in the estimate. Competing listings in the same
-   building are visible on the Listings page; price brackets and the mansion tax belong in the deal math.
+   building are visible on the Listings page. The deal math has the mansion tax brackets, transfer taxes,
+   mortgage recording tax and the pied-à-terre surcharge.
 7. The deal. Days on market, price cuts and withdrawals are tracked from alerts; sales from deeds.

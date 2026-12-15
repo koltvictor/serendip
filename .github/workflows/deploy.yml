@@ -22,6 +22,11 @@ jobs:
       - run: pip install -r worker/requirements-dev.txt
       - run: python -m pytest -q
         working-directory: worker
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --test src/lib/*.test.ts
+        working-directory: web
 
   deploy:
     needs: test

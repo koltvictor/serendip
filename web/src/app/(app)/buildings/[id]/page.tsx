@@ -2,8 +2,10 @@ import Link from "next/link";
 import { Explain } from "@/components/explain";
 import { notFound } from "next/navigation";
 
+import { CheckList } from "@/components/checks";
 import { StackingPlan, planShape, type PlanUnit } from "@/components/stacking-plan";
 import { Empty, Facts, Notice, PageHeader, Section, TablePanel } from "@/components/ui";
+import { type CheckRow, buildingChecks } from "@/lib/checks";
 import { one, query } from "@/lib/db";
 import { CONFIDENCE, FLAG_LABELS, SALE_REASONS, SIGNALS, int, titleCase, usd, usdShort } from "@/lib/flags";
 import { formatDate } from "@/lib/format";
@@ -18,6 +20,7 @@ type Building = {
   stories: number | null;
   residential_units: number;
   legal_use_note: string | null;
+  checks: Record<string, unknown> | null;
 };
 type Sale = {
   id: string;
@@ -48,11 +51,11 @@ export default async function BuildingPage({
   const { flagged } = await searchParams;
   if (!/^\d+$/.test(id)) notFound();
   const b = await one<Building>(
-    "select id::text, address, addresses, neighborhood, year_built, stories, residential_units, legal_use_note from buildings where id = $1",
+    "select id::text, address, addresses, neighborhood, year_built, stories, residential_units, legal_use_note, checks from buildings where id = $1",
     [id],
   );
   if (!b) notFound();
-  const [sales, units, stats, forSale] = await Promise.all([
+  const [sales, units, stats, forSale, breaks] = await Promise.all([
     query<Sale>(
       `select s.id::text, s.bbl, s.sale_date, u.unit_label, u.sqft::float as sqft, s.price, s.flags, s.excluded,
               (select json_agg(json_build_object('reason', f.reason, 'by', f.created_by))
@@ -89,6 +92,11 @@ export default async function BuildingPage({
        where l.building_id = $1 and l.status = 'active' order by l.ask_price`,
       [id],
     ),
+    query<{ program: string; n: number; first_end: number | null; last_end: number | null }>(
+      `select e->>'program' as program, count(*)::int as n, min((e->>'ends')::int) as first_end, max((e->>'ends')::int) as last_end
+       from units u, jsonb_array_elements(u.exemptions) e where u.building_id = $1 group by 1 order by 2 desc`,
+      [id],
+    ),
   ]);
   const valued = units.rows.filter((u) => u.predicted_price);
   const cutoff = new Date();
@@ -100,6 +108,20 @@ export default async function BuildingPage({
   const lienUnits = units.rows.filter((u) => u.signals?.includes("common_charge_lien")).length;
   const longHeld = units.rows.filter((u) => u.signals?.includes("long_held")).length;
   const developerHeld = units.rows.filter((u) => u.signals?.includes("developer_unsold")).length;
+
+  const thisYear = new Date().getFullYear();
+  const breakRows: CheckRow[] = b.checks && Object.keys(b.checks).length
+    ? breaks.rows.length
+      ? breaks.rows.map((r) => ({
+          key: `break-${r.program}`,
+          label: `${r.program} tax break`,
+          level: r.first_end != null && r.first_end - thisYear <= 5 ? "watch" : "note",
+          text: `On ${r.n} of ${b.residential_units} units${r.first_end ? `, ending ${r.first_end === r.last_end ? r.first_end : `${r.first_end} to ${r.last_end}`}` : ""}. It phases out before it ends, so taxes rise, and buyers price that in.`,
+          term: "tax_break",
+        }))
+      : [{ key: "breaks", label: "Tax breaks", level: "clear", text: "No 421-a, J-51 or similar tax break on any unit.", term: "tax_break" }]
+    : [];
+  const checkRows = [...breakRows.filter((r) => r.level === "watch"), ...buildingChecks(b.checks), ...breakRows.filter((r) => r.level !== "watch")];
 
   return (
     <div>
@@ -222,6 +244,16 @@ export default async function BuildingPage({
           </>
         )}
       </Section>
+
+      {checkRows.length > 0 && (
+        <Section
+          id="checks"
+          title="Checks"
+          note="What a buyer's lawyer would look up, from city records, refreshed weekly. Watch means it could cost money or limit a deal."
+        >
+          <CheckList rows={checkRows} />
+        </Section>
+      )}
 
       <Section
         id="sales"

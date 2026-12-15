@@ -30,7 +30,11 @@ export const SALE_REASONS: Record<string, { label: string; effect: string }> = {
   },
   renovated: {
     label: "Renovated or unusual, not a fair comparison",
-    effect: "Still counts for now and is labeled. Listing photos will handle condition later.",
+    effect: "Still counts for now and is labeled, so condition can be measured once enough sales are marked.",
+  },
+  original: {
+    label: "Sold in original or dated condition",
+    effect: "Still counts for now and is labeled, so condition can be measured once enough sales are marked.",
   },
   other: { label: "Something else", effect: "A note for us to look at. Nothing changes." },
 };

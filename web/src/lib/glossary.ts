@@ -71,6 +71,46 @@ export const GLOSSARY = {
   mail_checked: "When the system last looked for new email. It checks every five minutes.",
   backup: "The database is copied to off-site storage every night, so nothing is lost if the server fails.",
   flags: "Estimates or sales one of us thinks are off. Anyone can flag from a unit or building page.",
+  deal_profit:
+    "What's left after selling at the renovated value and paying for everything: the price, the buyer's taxes and fees, the work, the months of taxes and common charges, and the seller's commission and transfer taxes.",
+  deal_margin:
+    "The profit as a share of everything put in. A $300K profit on $2M put in is 15%. The bar in Settings is 15% and $250K; a deal has to clear both.",
+  deal_verdict:
+    "Clears the bar: profit and share both at or above the bar in Settings. Close: both within a fifth of it. Can't tell yet: a figure the math needs is missing, usually the unit's size.",
+  deal_downside:
+    "The same deal if our estimate is high by its typical miss. If this is still positive, an ordinary estimating error doesn't sink the deal.",
+  renovated_value:
+    "Today's estimate plus what the work usually adds (Settings), but never above the building's top recent price per square foot: renovating past what the building sells for rarely pays back.",
+  mansion_tax:
+    "A state tax the buyer pays on homes of $1M or more: 1% up to $2M, 1.25% to $3M, 1.5% to $5M, more above. It's on the whole price, so $1.99M and $2M differ by more than the extra dollar.",
+  transfer_taxes:
+    "Taxes the seller pays: the city's 1.425% and the state's 0.4% (0.65% from $3M). On a $2M sale that's $36,500.",
+  surcharge:
+    "A yearly city tax on condos the city values at $1M or more that are nobody's home on January 5: 4% of the city's value up to $3M, then 5.25%, then 6.5%. The city's value is usually far below the price. A tenant living there counts as a home.",
+  carrying:
+    "Taxes and common charges for every month we own it before the sale closes: the work plus the time to sell. A loan adds interest.",
+  scope:
+    "How much work the deal assumes. The listing's own words set it when they say renovated or needs work; you can pick one. Costs per square foot and months are in Settings.",
+  listing_details:
+    "Paste the description and facts from a listing page. Serendip reads only what the listing states (common charges, taxes, size, rooms, condition, outdoor space) and shows the words it read.",
+  checks:
+    "What a buyer's lawyer would look up about the building, from city records, refreshed weekly. Watch means it could cost money or limit the deal.",
+  facade_check:
+    "Buildings over six floors file a facade inspection every five years. Safe, safe with repairs due, or unsafe. Unsafe means a sidewalk shed and repairs, often paid with a special assessment.",
+  dob_check:
+    "Open Buildings Department violations. Many decades-old ones were never formally closed, so only the last five years count toward the level.",
+  ecb_check: "Penalties from Buildings Department violations heard at the city's tribunal: open cases and what's still owed.",
+  ll97:
+    "Local Law 97 caps the emissions of buildings over 25,000 sq ft, with a stricter cap from 2030; over it, the fine is $268 a ton a year. Worked out from the building's own energy report with the law's own factors. Owners pay it through common charges.",
+  flood: "FEMA's maps of the area with a 1% chance of flooding in any year: the 2007 map in force and the 2015 preliminary one that will replace it.",
+  landmark:
+    "A landmark or a building in a historic district needs Landmarks Commission approval for changes to the outside, windows included. It also keeps the street from changing much.",
+  dev_room:
+    "Lots on the same block where zoning allows far more floor space than is built: a taller building could go up next door. Condos, landmarks and historic districts are left out.",
+  unit_taxes:
+    "The city's taxable value times the condo tax rate. The condo abatement, which only owners who live there get, is left out, since we'd be buying to renovate, sell or rent.",
+  tax_break:
+    "421-a, J-51 and similar programs cut a unit's taxes for a set number of years and phase out before they end. Taxes then rise, and buyers price that in.",
 } as const;
 
 export type Term = keyof typeof GLOSSARY;

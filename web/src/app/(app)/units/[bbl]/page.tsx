@@ -3,10 +3,17 @@ import { Explain } from "@/components/explain";
 import { notFound } from "next/navigation";
 
 import { closeFlag, flagUnit } from "@/app/(app)/flags/actions";
+import { saveDealInputs } from "@/app/(app)/units/deal-actions";
+import { CheckList } from "@/components/checks";
+import { DealPanel } from "@/components/deal";
 import { SignalList, type Signal, type SignalGrade } from "@/components/signals";
 import { SiteLinks, VerdictLabel } from "@/components/listing";
 import { Empty, Facts, Notice, PageHeader, Section, TablePanel } from "@/components/ui";
 import { LISTING_SELECT, type ListingRow, daysListed, gapWords, loadBars, verdict } from "@/lib/listings";
+import { type Exemption, buildingChecks, unitChecks } from "@/lib/checks";
+import { type UnitDealData, dealFor, loadAssumptions, loadUnitDealData } from "@/lib/deal-data";
+import { CONDITION_NAMES, SCOPE_NAMES } from "@/lib/deals";
+import { type Stated, nothingStated } from "@/lib/listing-text";
 import { one, query } from "@/lib/db";
 import { CONFIDENCE, FLAG_LABELS, SALE_REASONS, UNIT_REASONS, int, titleCase, unitName, usd, usdShort } from "@/lib/flags";
 import { formatDate, formatWhen } from "@/lib/format";
@@ -23,6 +30,11 @@ type Unit = {
   neighborhood: string;
   owner_kind: string | null;
   year_built: number | null;
+  taxable_value: number | null;
+  market_value: number | null;
+  exemptions: Exemption[];
+  checks: Record<string, unknown> | null;
+  building_sqft: number | null;
 };
 type Estimate = {
   method: string;
@@ -52,19 +64,21 @@ export default async function UnitPage({
   searchParams,
 }: {
   params: Promise<{ bbl: string }>;
-  searchParams: Promise<{ flagged?: string; error?: string }>;
+  searchParams: Promise<{ flagged?: string; error?: string; saved?: string }>;
 }) {
   const { bbl } = await params;
-  const { flagged, error } = await searchParams;
+  const { flagged, error, saved } = await searchParams;
   if (!/^\d{10}$/.test(bbl)) notFound();
   const u = await one<Unit>(
     `select u.bbl, u.unit_label, u.floor, u.line, u.sqft::float as sqft, b.id::text as building_id, b.address, b.neighborhood,
-            u.owner_kind, b.year_built
+            u.owner_kind, b.year_built, u.taxable_value::float as taxable_value, u.market_value::float as market_value,
+            u.exemptions, b.checks,
+            (select sum(x.sqft)::float from units x where x.building_id = b.id) as building_sqft
      from units u join buildings b on b.id = u.building_id where u.bbl = $1`,
     [bbl],
   );
   if (!u) notFound();
-  const [estimate, own, flags, coverage, signals, listing, bars] = await Promise.all([
+  const [estimate, own, flags, coverage, signals, listing, bars, dealData, assumptions] = await Promise.all([
     one<Estimate>(
       `select method, predicted_price, predicted_psf, low_price, high_price, confidence, n_comps, median_comp_age_days, comps, as_of
        from predictions where kind = 'live' and subject_kind = 'unit' and subject_id = $1`,
@@ -97,6 +111,8 @@ export default async function UnitPage({
     ),
     one<ListingRow>(`${LISTING_SELECT} where l.bbl = $1 order by l.last_seen desc limit 1`, [bbl]),
     loadBars(),
+    loadUnitDealData([bbl]),
+    loadAssumptions(),
   ]);
   const compIds = (estimate?.comps ?? []).map((c) => c.sale_id).filter((id): id is number => id != null);
   const comps = compIds.length
@@ -112,6 +128,24 @@ export default async function UnitPage({
   const inside = Math.round((coverage?.coverage ?? 0.8) * 10);
   const typicalMiss = estimate?.method === "rough" ? coverage?.rough_miss : coverage?.comps_miss;
   const rough = estimate?.method === "rough";
+  const details = dealData.get(bbl);
+  const onMarket = listing && (listing.status === "active" || listing.status === "in_contract");
+  const deal = onMarket
+    ? dealFor(details, listing.ask_price, listing.predicted_price, typicalMiss ?? null, assumptions, listing.sqft)
+    : null;
+  const checkRows = [
+    ...unitChecks({
+      sqft: u.sqft,
+      taxableValue: u.taxable_value,
+      marketValue: u.market_value,
+      exemptions: u.exemptions ?? [],
+      buildingSqft: u.building_sqft,
+      ll97: (u.checks?.ll97 as Record<string, unknown> | undefined) ?? null,
+      taxRate: assumptions.class2TaxRate,
+      thisYear: new Date().getFullYear(),
+    }),
+    ...buildingChecks(u.checks),
+  ];
 
   return (
     <div>
@@ -154,6 +188,28 @@ export default async function UnitPage({
       </section>
 
       {listing && <ForSale l={listing} bars={bars} />}
+
+      {deal && listing?.ask_price != null && (
+        <Section
+          id="deal"
+          title="The deal"
+          note="Buy at the asking price, do the work, sell at the renovated value. Every assumption is in Settings; the listing's own figures and anything entered below replace the guesses."
+        >
+          <DealPanel d={deal} ask={listing.ask_price} listingTaxes={details?.stated?.taxes?.value ?? null} />
+        </Section>
+      )}
+
+      <DetailsForm bbl={u.bbl} details={details} saved={saved === "deal"} error={error === "dollars"} open={Boolean(onMarket)} />
+
+      {checkRows.length > 0 && (
+        <Section
+          id="checks"
+          title="Checks"
+          note="From city records, refreshed weekly: this unit's taxes first, then the building. Watch means it could cost money or limit a deal."
+        >
+          <CheckList rows={checkRows} />
+        </Section>
+      )}
 
       {signals.rows.length > 0 && (
         <Section
@@ -512,4 +568,147 @@ function ForSale({ l, bars }: { l: ListingRow; bars: Awaited<ReturnType<typeof l
 function daysSince(d: Date | string): string {
   const days = Math.floor((Date.now() - new Date(d).getTime()) / 86_400_000);
   return days === 0 ? "Today" : days === 1 ? "1 day on the market" : `${days} days on the market`;
+}
+
+/** Paste a listing's text and enter our own figures; both feed the deal math. */
+function DetailsForm({ bbl, details, saved, error, open }: { bbl: string; details: UnitDealData | undefined; saved: boolean; error: boolean; open: boolean }) {
+  const ours = details?.ours;
+  const stated = details?.stated ?? null;
+  const field = "mt-1 w-full rounded-md border border-mortar bg-ground/40 px-3 py-2";
+  const dollars = (n: number | null | undefined) => (n != null ? String(n) : "");
+  const last = [ours, details?.listingText]
+    .filter((x): x is { by: string; at: Date } => Boolean(x))
+    .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())[0];
+  return (
+    <Section
+      id="details"
+      title="Listing details"
+      note={
+        <>
+          <Explain term="listing_details">Paste the listing&apos;s description and facts</Explain>. Only what it states is read, with the
+          words shown. Figures entered here beat the listing&apos;s, and the listing&apos;s beat the guesses in Settings.
+        </>
+      }
+    >
+      {saved && (
+        <div className="mb-4">
+          <Notice>Saved. The deal above uses it now.</Notice>
+        </div>
+      )}
+      {error && (
+        <div className="mb-4">
+          <Notice tone="warn">A dollar amount didn&apos;t read. Try 2150, $2,150 or 2.1k.</Notice>
+        </div>
+      )}
+      {stated && <StatedList s={stated} />}
+      <details open={open || saved || error} className="mt-4 rounded-md border border-mortar bg-panel">
+        <summary className="cursor-pointer px-5 py-3.5 text-[14.5px] font-medium">
+          {details?.listingText || ours ? "Edit what's entered" : "Add listing text or our figures"}
+        </summary>
+        <form action={saveDealInputs} className="border-t border-wash px-5 pb-5 pt-4">
+          <input type="hidden" name="bbl" value={bbl} />
+          <label className="block">
+            <span className="text-[14px] font-medium">Listing text</span>
+            <textarea
+              name="listing_text"
+              rows={7}
+              maxLength={20000}
+              defaultValue={details?.listingText?.text ?? ""}
+              placeholder="Paste from the listing page: price, size, rooms, common charges, taxes, the description."
+              className={`${field} font-[inherit] text-[14px]`}
+            />
+          </label>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <label className="block">
+              <span className="text-[14px] font-medium">Condition now</span>
+              <select name="condition" defaultValue={ours?.condition ?? ""} className={field}>
+                <option value="">Not set</option>
+                {Object.entries(CONDITION_NAMES).map(([k, v]) => (
+                  <option key={k} value={k}>{v}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-[14px] font-medium">Work to plan for</span>
+              <select name="scope" defaultValue={ours?.scope ?? ""} className={field}>
+                <option value="">Go by the condition</option>
+                {Object.entries(SCOPE_NAMES).map(([k, v]) => (
+                  <option key={k} value={k}>{v}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-[14px] font-medium">Renovation budget</span>
+              <span className="ml-1 text-[13px] text-slate">(optional, cushion added)</span>
+              <input name="budget" inputMode="decimal" defaultValue={dollars(ours?.budget)} placeholder="e.g. 450k" className={field} />
+            </label>
+            <div className="grid grid-cols-2 gap-4">
+              <label className="block">
+                <span className="text-[14px] font-medium">Common charges</span>
+                <input name="common_charges" inputMode="decimal" defaultValue={dollars(ours?.commonCharges)} placeholder="per month" className={field} />
+              </label>
+              <label className="block">
+                <span className="text-[14px] font-medium">Taxes</span>
+                <input name="taxes" inputMode="decimal" defaultValue={dollars(ours?.taxes)} placeholder="per month" className={field} />
+              </label>
+            </div>
+          </div>
+          <div className="mt-5 flex flex-wrap items-center gap-4">
+            <button className="rounded-md bg-ink px-4 py-2 text-[14px] font-medium text-ground hover:bg-patina">Save details</button>
+            {last && (
+              <span className="text-[13px] text-slate">
+                Last saved by {firstName(last.by)}, {formatWhen(last.at)}
+              </span>
+            )}
+          </div>
+        </form>
+      </details>
+    </Section>
+  );
+}
+
+/** What the pasted listing states, each with the words it came from. */
+function StatedList({ s }: { s: Stated }) {
+  if (nothingStated(s)) {
+    return <p className="text-[14px] text-slate">The pasted text doesn&apos;t state any of the figures the deal uses.</p>;
+  }
+  const rows: { label: string; value: string; quote: string }[] = [];
+  const money = (n: number) => `${usd(n)} a month`;
+  if (s.commonCharges) rows.push({ label: "Common charges", value: money(s.commonCharges.value), quote: s.commonCharges.quote });
+  if (s.taxes) rows.push({ label: "Taxes", value: money(s.taxes.value), quote: s.taxes.quote });
+  if (s.sqft) rows.push({ label: "Size", value: `${int(s.sqft.value)} sq ft`, quote: s.sqft.quote });
+  if (s.beds) rows.push({ label: "Bedrooms", value: s.beds.value === 0 ? "Studio" : String(s.beds.value), quote: s.beds.quote });
+  if (s.baths) rows.push({ label: "Baths", value: String(s.baths.value), quote: s.baths.quote });
+  if (s.condition) rows.push({ label: "Condition", value: s.condition.value === "renovated" ? "Renovated" : "Needs work", quote: s.condition.quote });
+  if (s.outdoor)
+    rows.push({
+      label: "Outdoor space",
+      value: `${s.outdoor.value.kind[0].toUpperCase()}${s.outdoor.value.kind.slice(1)}${s.outdoor.value.private === true ? ", private" : s.outdoor.value.private === false ? ", shared" : ""}`,
+      quote: s.outdoor.quote,
+    });
+  if (s.exposures) rows.push({ label: "Exposure", value: s.exposures.value.map((d) => d[0].toUpperCase() + d.slice(1)).join(", "), quote: s.exposures.quote });
+  if (s.ceilingFt) rows.push({ label: "Ceilings", value: `${s.ceilingFt.value} ft`, quote: s.ceilingFt.quote });
+  for (const f of s.features) rows.push({ label: "Feature", value: f.value, quote: f.quote });
+  return (
+    <TablePanel minWidth={560} phoneMinWidth={360}>
+      <table className="data">
+        <thead>
+          <tr>
+            <th>The listing states</th>
+            <th>Read as</th>
+            <th className="wide">Its words</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={`${r.label}-${i}`}>
+              <td className="whitespace-nowrap">{r.label}</td>
+              <td className="font-medium">{r.value}</td>
+              <td className="wide text-[13px] text-slate">&ldquo;{r.quote}&rdquo;</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </TablePanel>
+  );
 }

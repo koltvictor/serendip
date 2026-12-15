@@ -1,9 +1,12 @@
 import Link from "next/link";
 
 import { Explain } from "@/components/explain";
+import { DealLabel } from "@/components/deal";
 import { SiteLinks, VerdictLabel } from "@/components/listing";
 import { Empty, Facts, PageHeader, TablePanel } from "@/components/ui";
 import { one, query } from "@/lib/db";
+import { dealFor, loadAssumptions, loadTypicalMiss, loadUnitDealData } from "@/lib/deal-data";
+import type { Deal } from "@/lib/deals";
 import { int, usdShort } from "@/lib/flags";
 import { formatDate } from "@/lib/format";
 import {
@@ -58,6 +61,7 @@ export default async function ListingsPage({ searchParams }: { searchParams: Pro
        from listings`,
     ),
   ]);
+  const deals = tab === "sale" ? await listingDeals(listings.rows) : new Map<string, Deal | null>();
   const n = (status: string) => counts.rows.find((r) => r.status === status)?.n ?? 0;
   const tabCount: Record<Tab, number> = { sale: n("active") + n("in_contract"), sold: n("sold"), withdrawn: n("off_market") };
   const total = tabCount.sale + tabCount.sold + tabCount.withdrawn;
@@ -92,7 +96,7 @@ export default async function ListingsPage({ searchParams }: { searchParams: Pro
             ))}
           </div>
 
-          {tab === "sale" && <ForSale rows={listings.rows} bars={bars} />}
+          {tab === "sale" && <ForSale rows={listings.rows} bars={bars} deals={deals} />}
           {tab === "sold" && <Sold rows={listings.rows} o={outcomes} />}
           {tab === "withdrawn" && <Withdrawn rows={listings.rows} o={outcomes} bars={bars} />}
         </>
@@ -101,7 +105,19 @@ export default async function ListingsPage({ searchParams }: { searchParams: Pro
   );
 }
 
-function ForSale({ rows: raw, bars }: { rows: ListingRow[]; bars: Awaited<ReturnType<typeof loadBars>> }) {
+/** The deal math for every listing with an asking price and an estimate, keyed by listing id. */
+async function listingDeals(rows: ListingRow[]): Promise<Map<string, Deal | null>> {
+  const priced = rows.filter((l) => l.bbl && l.ask_price != null && l.predicted_price != null);
+  const [data, a, miss] = await Promise.all([loadUnitDealData(priced.map((l) => l.bbl!)), loadAssumptions(), loadTypicalMiss()]);
+  return new Map(
+    priced.map((l) => [
+      l.id,
+      dealFor(data.get(l.bbl!), l.ask_price, l.predicted_price, l.method === "rough" ? miss.rough : miss.comps, a, l.sqft),
+    ]),
+  );
+}
+
+function ForSale({ rows: raw, bars, deals }: { rows: ListingRow[]; bars: Awaited<ReturnType<typeof loadBars>>; deals: Map<string, Deal | null> }) {
   const rows = sortListings(raw, bars);
   const weekAgo = Date.now() - 7 * 24 * 3600 * 1000;
   const inRange = rows.filter(({ l }) => inPriceRange(l, bars));
@@ -124,6 +140,12 @@ function ForSale({ rows: raw, bars }: { rows: ListingRow[]; bars: Awaited<Return
             note: `In your ${usdShort(bars.min)} to ${usdShort(bars.max)} range`,
           },
           {
+            label: "Clear the bar after work",
+            help: "deal_verdict",
+            value: int(inRange.filter(({ l }) => deals.get(l.id)?.verdict === "clears").length),
+            note: `${int(inRange.filter(({ l }) => deals.get(l.id)?.verdict === "close").length)} close`,
+          },
+          {
             label: "No estimate",
             help: "verdict",
             value: int(rows.filter(({ v }) => v.kind === "none").length),
@@ -132,7 +154,7 @@ function ForSale({ rows: raw, bars }: { rows: ListingRow[]; bars: Awaited<Return
         ]}
       />
       <div className="mt-6">
-        <TablePanel minWidth={740} phoneMinWidth={500}>
+        <TablePanel minWidth={860} phoneMinWidth={560}>
           <table className="data">
             <thead>
               <tr>
@@ -141,6 +163,7 @@ function ForSale({ rows: raw, bars }: { rows: ListingRow[]; bars: Awaited<Return
                 <th className="r wide"><Explain term="estimate">Estimate</Explain></th>
                 <th className="r"><Explain term="against_estimate">Against estimate</Explain></th>
                 <th><Explain term="verdict">Verdict</Explain></th>
+                <th className="r"><Explain term="deal_profit">After the work</Explain></th>
                 <th className="wide"><Explain term="listed">Listed</Explain></th>
                 <th className="wide"><Explain term="sites">Sites</Explain></th>
               </tr>
@@ -172,6 +195,15 @@ function ForSale({ rows: raw, bars }: { rows: ListingRow[]; bars: Awaited<Return
                     <td className="whitespace-nowrap">
                       <VerdictLabel v={v} />
                     </td>
+                    <td className="r">
+                      {deals.get(l.id) && l.bbl ? (
+                        <Link href={`/units/${l.bbl}#deal`} className="hover:underline hover:underline-offset-2">
+                          <DealLabel d={deals.get(l.id)!} />
+                        </Link>
+                      ) : (
+                        <DealLabel d={null} />
+                      )}
+                    </td>
                     <td className="wide whitespace-nowrap text-slate">{formatDate(l.first_seen)}</td>
                     <td className="wide">
                       <SiteLinks sources={l.sources} />
@@ -184,8 +216,9 @@ function ForSale({ rows: raw, bars }: { rows: ListingRow[]; bars: Awaited<Return
         </TablePanel>
       </div>
       <p className="mt-3 max-w-[72ch] text-[13.5px] text-slate">
-        Estimates marked ~ are rough: the building rarely sells, so the bar is higher. This compares price with value
-        only; renovation, carrying and selling costs come into it with the deal math, next.
+        Estimates marked ~ are rough: the building rarely sells, so the bar is higher. After the work is the profit
+        and its share of what&apos;s put in, once renovation, taxes, common charges and selling costs are paid. Open a
+        unit to see every line, or to paste the listing&apos;s own figures.
       </p>
     </>
   );

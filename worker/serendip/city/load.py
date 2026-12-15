@@ -110,13 +110,14 @@ def fetch_units(blocks: dict[int, str]) -> dict[str, dict]:
         for r in socrata.rows(
             socrata.PROPERTY_VALUES,
             f"boro='1' AND block in({chunk}) AND period='3' AND bldg_class in({cls})",
-            "parid,block,lot,year,curmkttot,gross_sqft,condo_number,bldg_class,yrbuilt,bld_story,housenum_lo,street_name,owner",
+            "parid,block,lot,year,curmkttot,curtxbtot,gross_sqft,condo_number,bldg_class,yrbuilt,bld_story,housenum_lo,street_name,owner",
         ):
             bbl = unit_bbl(r["block"], r["lot"])
             if bbl not in latest or int(r["year"]) > latest[bbl]["fy"]:
                 latest[bbl] = {
                     "bbl": bbl, "block": int(r["block"]), "lot": int(r["lot"]), "fy": int(r["year"]),
-                    "market_value": _num(r["curmkttot"]) or None, "sqft": _num(r["gross_sqft"]) or None,
+                    "market_value": _num(r["curmkttot"]) or None, "taxable_value": _num(r["curtxbtot"]) if (r.get("curtxbtot") or "").strip() else None,
+                    "sqft": _num(r["gross_sqft"]) or None,
                     "condo_number": (r.get("condo_number") or "").strip() or None, "unit_class": r["bldg_class"],
                     "year_built": int(_num(r.get("yrbuilt"))) or None, "stories": _num(r.get("bld_story")) or None,
                     "address": " ".join(x for x in ((r.get("housenum_lo") or "").strip(), (r.get("street_name") or "").strip()) if x) or None,
@@ -347,7 +348,8 @@ def run(database_url: str) -> dict:
             floor, line = floor_and_line(label)
             unit_rows.append(
                 (u["bbl"], building_ids[u["condo_number"]], u["block"], u["lot"], label, floor, line, u["sqft"],
-                 u["unit_class"], u["market_value"], u["fy"], outside_by_bbl.get(u["bbl"]), u["owner_kind"]))
+                 u["unit_class"], u["market_value"], u["fy"], outside_by_bbl.get(u["bbl"]), u["owner_kind"],
+                 u["taxable_value"]))
         # One apartment per floor, numbered by floor ("2" ... "10"): the number is the floor.
         labels_by_building: dict[int, dict[str, str | None]] = collections.defaultdict(dict)
         for row in unit_rows:
@@ -359,14 +361,14 @@ def run(database_url: str) -> dict:
         conn.cursor().executemany(
                 """
                 insert into units (bbl, building_id, block, lot, unit_label, floor, line, sqft, unit_class,
-                                   market_value, market_value_fy, owner_outside_nyc, owner_kind, updated_at)
-                values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+                                   market_value, market_value_fy, owner_outside_nyc, owner_kind, taxable_value, updated_at)
+                values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
                 on conflict (bbl) do update set
                   building_id = excluded.building_id, unit_label = excluded.unit_label, floor = excluded.floor,
                   line = excluded.line, sqft = case when units.sqft_source = 'dof' then excluded.sqft else units.sqft end,
                   unit_class = excluded.unit_class, market_value = excluded.market_value,
                   market_value_fy = excluded.market_value_fy, owner_outside_nyc = excluded.owner_outside_nyc,
-                  owner_kind = excluded.owner_kind, updated_at = now()
+                  owner_kind = excluded.owner_kind, taxable_value = excluded.taxable_value, updated_at = now()
                 """,
                 unit_rows,
         )

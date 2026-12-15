@@ -21,6 +21,13 @@ PROPERTY_VALUES = "8y4t-faws"  # DOF property valuation and assessment (per cond
 ACRIS_MASTER = "bnx9-e6tj"
 ACRIS_LEGALS = "8h5j-fqxa"
 ACRIS_PARTIES = "636b-3b5g"
+PLUTO = "64uk-42ks"            # DCP tax lots: flood flags, landmarks, zoning room
+FOOTPRINTS = "5zhs-2jue"       # building footprints: BINs per tax lot
+DOB_VIOLATIONS = "3h2n-5cm9"
+ECB_VIOLATIONS = "6bgk-3dad"   # DOB violations heard at OATH, with penalties owed
+FACADES = "xubg-57si"          # facade inspection filings (Local Law 11)
+LL84 = "5zyy-y8am"             # energy and water reports, 2023 on
+EXEMPTIONS = "muvi-b6kx"       # DOF property exemption detail
 
 
 def _open(url: str, timeout: int = 600) -> str:

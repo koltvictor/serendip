@@ -23,6 +23,25 @@ const GROUPS: { title: string; note: string; keys: string[] }[] = [
     ],
   },
   {
+    title: "Deal assumptions",
+    note: "Starting guesses for the deal math, to be replaced as listings and sales teach us better. The taxes set by law (mansion tax, transfer taxes, mortgage recording tax, the pied-à-terre surcharge) are built in.",
+    keys: [
+      "offer_below_ask",
+      "buyer_closing_other_pct",
+      "default_renovation_scope",
+      "renovation_psf",
+      "renovation_months",
+      "renovated_premium",
+      "months_to_sell",
+      "common_charges_psf",
+      "class2_tax_rate",
+      "broker_commission",
+      "selling_other_pct",
+      "loan_share",
+      "mortgage_rate",
+    ],
+  },
+  {
     title: "How estimates are made",
     note: "Rules the valuation follows. Changing these changes every estimate, so they stay put unless the accuracy test says otherwise.",
     keys: ["min_comparables", "comp_half_life_years", "comp_max_age_years", "index_max_years", "gate_median_error", "backtest_lag_days"],
@@ -80,8 +99,25 @@ export default async function SettingsPage() {
   );
 }
 
+const SCOPE_WORDS: Record<string, string> = { none: "No work", cosmetic: "Refresh", kitchen_baths: "Kitchen and baths", gut: "Full gut" };
+
 function display(key: string, value: unknown): string {
   if (Array.isArray(value)) return value.join(", ");
+  if (key === "default_renovation_scope" && typeof value === "string") return SCOPE_WORDS[value] ?? value;
+  if (value && typeof value === "object") {
+    const order = ["cosmetic", "kitchen_baths", "gut"];
+    const entries = Object.entries(value as Record<string, number>).sort(([a], [b]) => order.indexOf(a) - order.indexOf(b));
+    const fmt = (v: number) =>
+      key === "renovation_psf" ? `$${v}/sq ft` : key === "renovation_months" ? `${v} mo` : `${Math.round(v * 100)}%`;
+    return entries.map(([k, v]) => `${SCOPE_WORDS[k] ?? k} ${fmt(v)}`).join(", ");
+  }
+  if (typeof value === "number") {
+    if (key === "class2_tax_rate") return `${(value * 100).toFixed(3)}%`;
+    if (key === "common_charges_psf") return `$${value.toFixed(2)}/sq ft a month`;
+    if (key === "months_to_sell") return `${value} months`;
+    if (["offer_below_ask", "buyer_closing_other_pct", "loan_share", "mortgage_rate", "broker_commission", "selling_other_pct"].includes(key))
+      return `${Number((value * 100).toFixed(2))}%`;
+  }
   if (typeof value === "number") {
     if (key.endsWith("_usd")) return `$${value.toLocaleString("en-US")}`;
     if (key.includes("multiple")) return `${value} times`;

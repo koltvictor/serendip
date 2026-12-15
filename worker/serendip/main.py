@@ -16,6 +16,7 @@ from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from . import backup, housekeeping, intake, migrate
+from .city import checks as city_checks
 from .city import load as city_load
 from .listings import store as listings
 from .valuation import run as valuation_run
@@ -80,10 +81,15 @@ def make_jobs(config: Config):
                 return
             with job_run(config.database_url, "city") as detail:
                 detail.update(city_load.run(config.database_url))
+            checks_job()
         valuation_job()
 
+    def checks_job():
+        with job_run(config.database_url, "checks") as detail:
+            detail.update(city_checks.run(config.database_url))
+
     return {"intake": intake_job, "listings": listings_job, "listings_reread": listings_reread_job, "backup": backup_job, "housekeeping": housekeeping_job,
-            "city": city_job, "valuation": valuation_job, "valuation_if_requested": valuation_if_requested}
+            "city": city_job, "checks": checks_job, "valuation": valuation_job, "valuation_if_requested": valuation_if_requested}
 
 
 def main(argv: list[str]) -> int:

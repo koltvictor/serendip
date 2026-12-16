@@ -78,7 +78,7 @@ export const GLOSSARY = {
   deal_verdict:
     "Clears the bar: profit and share both at or above the bar in Settings. Close: both within a fifth of it. Can't tell yet: a figure the math needs is missing, usually the unit's size.",
   deal_downside:
-    "The same deal if our estimate is high by its typical miss. If this is still positive, an ordinary estimating error doesn't sink the deal.",
+    "The same deal if our estimate is high by its typical miss. If this is still positive, a typical estimating error doesn't sink the deal. About half our misses are bigger than that.",
   renovated_value:
     "Today's estimate plus what the work usually adds (Settings), but never above the building's top recent price per square foot: renovating past what the building sells for rarely pays back.",
   mansion_tax:

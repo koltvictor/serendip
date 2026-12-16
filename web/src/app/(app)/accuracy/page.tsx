@@ -159,8 +159,10 @@ export default async function AccuracyPage() {
         <p className="max-w-[68ch]">
           A listing has to be at least <strong className="font-[620]">{pct(bar)}</strong>{" "}
           <Explain term="cheap_bar">below its estimate</Explain> before it
-          counts as cheap. That&apos;s {times} times the typical miss, so an estimating error alone can&apos;t put a
-          unit on the list. Every point of accuracy gained lowers that bar and lets more real deals through.
+          counts as cheap. That&apos;s {times} times the typical miss, which keeps most estimating errors off the
+          list but not all: about half our misses are under the typical miss, and some are two or three times
+          it. A listing on the list is worth a look, not proof of a deal. Every point of accuracy gained lowers
+          that bar and lets more real deals through.
         </p>
         {roughMiss != null && (
           <p className="mt-3 max-w-[68ch]">

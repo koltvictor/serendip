@@ -100,6 +100,10 @@ def run(database_url: str, storage, reread_failed: bool = False) -> dict:
         for key in touched:
             refresh(conn, key)
         counts["matched"] = match_all(conn)
+        # Serendip values condos only. A listing its site calls a co-op is dropped, unless city records have
+        # its building as a condo (a site's label can be wrong). What the alerts said stays as facts.
+        counts["co_ops_dropped"] = conn.execute(
+            "delete from listings where home_type = 'co-op' and match = 'none'").rowcount
         counts.update(outcomes.apply(conn))
         conn.commit()
     return counts

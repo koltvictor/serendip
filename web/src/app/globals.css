@@ -107,3 +107,69 @@ html {
     padding-right: 12px;
   }
 }
+
+/* Phones: a table in a stacking panel (TablePanel) becomes one card per row. The first cell is the
+   card's title; every other cell sits in a two-column grid under its column's name (data-label). Column
+   names with an explanation or a sort link stay at the top as a wrapped row, so those still work. */
+@media (max-width: 639px) {
+  .table-frame.stack .data,
+  .table-frame.stack .data thead,
+  .table-frame.stack .data tbody {
+    display: block;
+  }
+  .table-frame.stack .data thead tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--color-mortar);
+  }
+  .table-frame.stack[data-fits] .data thead th {
+    display: block;
+    position: static;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    background: none;
+    white-space: nowrap;
+  }
+  /* Only the names that do something stay: an explanation to tap, or a sort link. */
+  .table-frame.stack[data-fits] .data thead th:not(:has(button, a)) {
+    display: none;
+  }
+  .table-frame.stack .data thead:not(:has(th button, th a)) {
+    display: none;
+  }
+  .table-frame.stack .data tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 16px;
+    padding: 14px;
+    border-bottom: 1px solid var(--color-wash);
+  }
+  .table-frame.stack .data tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .table-frame.stack .data td,
+  .table-frame.stack .data td.wide {
+    display: block;
+    padding: 0;
+    border: 0;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: none;
+    min-width: 0;
+  }
+  .table-frame.stack .data td:first-child,
+  .table-frame.stack .data td:not([data-label]) {
+    grid-column: 1 / -1;
+  }
+  .table-frame.stack .data td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 1px;
+    font-size: 12px;
+    color: var(--color-faint);
+  }
+}

@@ -128,13 +128,13 @@ function MailTable({ rows, bare = false }: { rows: Row[]; bare?: boolean }) {
                   {row.subject ?? "(no subject)"}
                 </Link>
               </td>
-              <td className="max-w-[260px] truncate text-slate">{row.sender_name ?? row.sender ?? "Unknown sender"}</td>
-              <td className="wide whitespace-nowrap">
+              <td data-label="From" className="max-w-[260px] truncate text-slate">{row.sender_name ?? row.sender ?? "Unknown sender"}</td>
+              <td data-label="Read as" className="wide whitespace-nowrap">
                 <span className={r.warn ? "font-medium text-oxide" : r.strong ? "font-medium text-ink" : "text-slate"}>
                   {r.text}
                 </span>
               </td>
-              <td className="r whitespace-nowrap text-slate">{formatWhen(row.received_at)}</td>
+              <td data-label="Received" className="r whitespace-nowrap text-slate">{formatWhen(row.received_at)}</td>
             </tr>
           );
         })}

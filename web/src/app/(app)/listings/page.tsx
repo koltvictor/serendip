@@ -188,16 +188,16 @@ function ForSale({ rows: raw, bars, deals }: { rows: ListingRow[]; bars: Awaited
                         </span>
                       )}
                     </td>
-                    <td className="r whitespace-nowrap">
+                    <td data-label="Asking" className="r whitespace-nowrap">
                       {usdShort(l.ask_price)}
                       {cut && <span className="block text-[12.5px] text-slate">Was {usdShort(l.first_price)}</span>}
                     </td>
-                    <td className="r wide whitespace-nowrap">{estimate(l)}</td>
-                    <td className="r whitespace-nowrap">{gapWords(v.gap)}</td>
-                    <td className="whitespace-nowrap">
+                    <td data-label="Estimate" className="r wide whitespace-nowrap">{estimate(l)}</td>
+                    <td data-label="Against estimate" className="r whitespace-nowrap">{gapWords(v.gap)}</td>
+                    <td data-label="Verdict" className="whitespace-nowrap">
                       <VerdictLabel v={v} />
                     </td>
-                    <td className="r">
+                    <td data-label="After the work" className="r">
                       {v.kind === "check" ? (
                         <span className="text-faint">—</span>
                       ) : deals.get(l.id) && l.bbl ? (
@@ -208,8 +208,8 @@ function ForSale({ rows: raw, bars, deals }: { rows: ListingRow[]; bars: Awaited
                         <DealLabel d={null} />
                       )}
                     </td>
-                    <td className="wide whitespace-nowrap text-slate">{formatDate(l.first_seen)}</td>
-                    <td className="wide">
+                    <td data-label="Listed" className="wide whitespace-nowrap text-slate">{formatDate(l.first_seen)}</td>
+                    <td data-label="Sites" className="wide">
                       <SiteLinks sources={l.sources} />
                     </td>
                   </tr>
@@ -283,14 +283,14 @@ function Sold({ rows, o }: { rows: ListingRow[]; o: Outcomes | null }) {
                     <td className="max-w-[300px]">
                       <ListingCell l={l} />
                     </td>
-                    <td className="r whitespace-nowrap">{usdShort(l.ask_at_sale ?? l.ask_price)}</td>
-                    <td className="r whitespace-nowrap">
+                    <td data-label="Last asking" className="r whitespace-nowrap">{usdShort(l.ask_at_sale ?? l.ask_price)}</td>
+                    <td data-label="Sold for" className="r whitespace-nowrap">
                       {l.sold_price != null ? usdShort(l.sold_price) : <span className="text-faint">Not published yet</span>}
                     </td>
-                    <td className="r whitespace-nowrap">{ratioWords(l.sold_price, l.ask_at_sale)}</td>
-                    <td className="r wide whitespace-nowrap">{ratioWords(l.sold_price, l.estimate_at_listing)}</td>
-                    <td className="r wide whitespace-nowrap">{int(daysListed(l))}</td>
-                    <td className="wide whitespace-nowrap text-slate">{formatDate(l.ended_on)}</td>
+                    <td data-label="Against asking" className="r whitespace-nowrap">{ratioWords(l.sold_price, l.ask_at_sale)}</td>
+                    <td data-label="Against estimate" className="r wide whitespace-nowrap">{ratioWords(l.sold_price, l.estimate_at_listing)}</td>
+                    <td data-label="Days" className="r wide whitespace-nowrap">{int(daysListed(l))}</td>
+                    <td data-label="Sold" className="wide whitespace-nowrap text-slate">{formatDate(l.ended_on)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -342,13 +342,13 @@ function Withdrawn({ rows, o, bars }: { rows: ListingRow[]; o: Outcomes | null; 
                     <td className="max-w-[300px]">
                       <ListingCell l={l} />
                     </td>
-                    <td className="r whitespace-nowrap">{usdShort(l.ask_price)}</td>
-                    <td className="r wide whitespace-nowrap">{estimate(l)}</td>
-                    <td className="r whitespace-nowrap">
+                    <td data-label="Last asking" className="r whitespace-nowrap">{usdShort(l.ask_price)}</td>
+                    <td data-label="Estimate" className="r wide whitespace-nowrap">{estimate(l)}</td>
+                    <td data-label="Against estimate" className="r whitespace-nowrap">
                       {l.predicted_price && l.ask_price ? gapWords((l.predicted_price - l.ask_price) / l.predicted_price) : "—"}
                     </td>
-                    <td className="r wide whitespace-nowrap">{int(daysListed(l))}</td>
-                    <td className="wide whitespace-nowrap text-slate">{formatDate(l.last_seen)}</td>
+                    <td data-label="Days listed" className="r wide whitespace-nowrap">{int(daysListed(l))}</td>
+                    <td data-label="Last alert" className="wide whitespace-nowrap text-slate">{formatDate(l.last_seen)}</td>
                   </tr>
                 ))}
               </tbody>

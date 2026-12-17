@@ -166,12 +166,12 @@ export default async function BuildingsPage({
                         {titleCase(r.address)}
                       </Link>
                     </td>
-                    <td className="wide text-slate">{r.neighborhood}</td>
-                    <td className="r wide text-slate">{r.year_built ?? "—"}</td>
-                    <td className="r wide">{int(r.residential_units)}</td>
-                    <td className="r">{r.sales_3y}</td>
-                    <td className="r">{r.median_psf ? usd(r.median_psf) : "—"}</td>
-                    <td className="r wide whitespace-nowrap text-slate">{formatDate(r.last_sale)}</td>
+                    <td data-label={SORTS.neighborhood.label} className="wide text-slate">{r.neighborhood}</td>
+                    <td data-label={SORTS.built.label} className="r wide text-slate">{r.year_built ?? "—"}</td>
+                    <td data-label={SORTS.units.label} className="r wide">{int(r.residential_units)}</td>
+                    <td data-label={SORTS.sales.label} className="r">{r.sales_3y}</td>
+                    <td data-label={SORTS.psf.label} className="r">{r.median_psf ? usd(r.median_psf) : "—"}</td>
+                    <td data-label={SORTS.last.label} className="r wide whitespace-nowrap text-slate">{formatDate(r.last_sale)}</td>
                   </tr>
                 ))}
               </tbody>

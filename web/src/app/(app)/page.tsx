@@ -196,13 +196,13 @@ function DealTable({ rows }: { rows: { l: ListingRow; v: Verdict; d: Deal | null
                 )}
                 {l.neighborhood && <span className="block text-[12.5px] text-slate">{l.neighborhood}</span>}
               </td>
-              <td className="r whitespace-nowrap">{usdShort(l.ask_price)}</td>
-              <td className="r wide whitespace-nowrap">
+              <td data-label="Asking" className="r whitespace-nowrap">{usdShort(l.ask_price)}</td>
+              <td data-label="Estimate" className="r wide whitespace-nowrap">
                 {l.method === "rough" ? "~" : ""}
                 {usdShort(l.predicted_price)}
               </td>
-              <td className="r whitespace-nowrap font-medium">{gapWords(v.gap)}</td>
-              <td className="r">
+              <td data-label="Against estimate" className="r whitespace-nowrap font-medium">{gapWords(v.gap)}</td>
+              <td data-label="After the work" className="r">
                 {d && l.bbl ? (
                   <Link href={`/units/${l.bbl}#deal`} className="hover:underline hover:underline-offset-2">
                     <DealLabel d={d} />
@@ -211,8 +211,8 @@ function DealTable({ rows }: { rows: { l: ListingRow; v: Verdict; d: Deal | null
                   <DealLabel d={null} />
                 )}
               </td>
-              <td className="wide whitespace-nowrap text-slate">{formatDate(l.first_seen)}</td>
-              <td className="wide">
+              <td data-label="Listed" className="wide whitespace-nowrap text-slate">{formatDate(l.first_seen)}</td>
+              <td data-label="Sites" className="wide">
                 <SiteLinks sources={l.sources} />
               </td>
             </tr>

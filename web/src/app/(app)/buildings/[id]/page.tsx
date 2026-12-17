@@ -310,16 +310,16 @@ function UnitList({ units }: { units: Unit[] }) {
                 </Link>
                 {u.open_flags > 0 && <span className="ml-2 text-[12px] text-slate">Flagged</span>}
               </td>
-              <td className="r wide">{int(u.sqft)}</td>
-              <td className="r font-medium">{u.predicted_price ? usdShort(u.predicted_price) : "—"}</td>
-              <td className="r wide">{u.predicted_psf ? usd(u.predicted_psf) : "—"}</td>
-              <td className="r whitespace-nowrap text-slate">
+              <td data-label="Sq ft" className="r wide">{int(u.sqft)}</td>
+              <td data-label="Estimate" className="r font-medium">{u.predicted_price ? usdShort(u.predicted_price) : "—"}</td>
+              <td data-label="$/sq ft" className="r wide">{u.predicted_psf ? usd(u.predicted_psf) : "—"}</td>
+              <td data-label="Likely range" className="r whitespace-nowrap text-slate">
                 {u.low_price ? `${usdShort(u.low_price)} – ${usdShort(u.high_price)}` : "—"}
               </td>
-              <td className="wide text-slate">
+              <td data-label="Confidence" className="wide text-slate">
                 {u.confidence ? CONFIDENCE[u.confidence]?.short ?? u.confidence : "No sales to go on"}
               </td>
-              <td className="text-[13px]">{(u.signals ?? []).map((k) => SIGNALS[k]?.short ?? k).join(", ")}</td>
+              <td data-label="Signals" className="text-[13px]">{(u.signals ?? []).map((k) => SIGNALS[k]?.short ?? k).join(", ")}</td>
             </tr>
           ))}
         </tbody>
@@ -358,17 +358,17 @@ function SalesTable({ rows, buildingId }: { rows: Sale[]; buildingId: string }) 
             return (
               <tr key={s.id} className={out ? "text-faint" : ""}>
                 <td className="whitespace-nowrap">{formatDate(s.sale_date)}</td>
-                <td>
+                <td data-label="Unit">
                   <Link href={`/units/${s.bbl}`} className="row-link">
                     {s.unit_label ?? "—"}
                   </Link>
                 </td>
-                <td className="r wide">{int(s.sqft)}</td>
-                <td className="r">{usd(s.price)}</td>
-                <td className="r">{s.sqft ? usd(Number(s.price) / s.sqft) : "—"}</td>
-                <td className="whitespace-nowrap">{out ? "Not used" : less ? "Yes, less" : "Yes"}</td>
-                <td className="text-[13px]">{why.join("; ")}</td>
-                <td className="r">
+                <td data-label="Sq ft" className="r wide">{int(s.sqft)}</td>
+                <td data-label="Price" className="r">{usd(s.price)}</td>
+                <td data-label="$/sq ft" className="r">{s.sqft ? usd(Number(s.price) / s.sqft) : "—"}</td>
+                <td data-label="Counts?" className="whitespace-nowrap">{out ? "Not used" : less ? "Yes, less" : "Yes"}</td>
+                <td data-label="Why" className="text-[13px]">{why.join("; ")}</td>
+                <td data-label="Flag" className="r">
                   <Link
                     href={`/sales/${s.id}/flag?return=/buildings/${buildingId}`}
                     className="text-[13px] text-patina hover:underline hover:underline-offset-2"

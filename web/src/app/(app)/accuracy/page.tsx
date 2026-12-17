@@ -220,11 +220,11 @@ export default async function AccuracyPage() {
                   return (
                     <tr key={k}>
                       <td className="font-medium">{KIND_LABELS[k]}</td>
-                      <td className="r">{f.n.toLocaleString("en-US")}</td>
-                      <td className="r">{pct(f.typical)}</td>
-                      <td className="r">±{Math.round((Math.exp(f.range) - 1) * 100)}%</td>
-                      <td className="r">{pct(f.bar)} below</td>
-                      <td className="r">{pct(f.downside)} high</td>
+                      <td data-label="Resales" className="r">{f.n.toLocaleString("en-US")}</td>
+                      <td data-label="Typical miss" className="r">{pct(f.typical)}</td>
+                      <td data-label="Likely range" className="r">±{Math.round((Math.exp(f.range) - 1) * 100)}%</td>
+                      <td data-label="Cheap at" className="r">{pct(f.bar)} below</td>
+                      <td data-label="Downside" className="r">{pct(f.downside)} high</td>
                     </tr>
                   );
                 })}
@@ -287,7 +287,7 @@ export default async function AccuracyPage() {
               </colgroup>
               <thead>
                 <tr>
-                  <th>&nbsp;</th>
+                  <th className="blank">&nbsp;</th>
                   <th className="r"><Explain term="sales_tested">Sales</Explain></th>
                   <th className="r"><Explain term="sold_below_by">Sold below estimate by</Explain></th>
                   <th className="r"><Explain term="sold_10_below">Sold 10%+ below</Explain></th>
@@ -301,9 +301,9 @@ export default async function AccuracyPage() {
                     return (
                       <tr key={k}>
                         <td className="font-medium">{k === "all_resales" ? "All resales" : SIGNALS[k]?.label ?? k}</td>
-                        <td className="r">{g.n.toLocaleString("en-US")}</td>
-                        <td className="r">{g.median_gap >= 0 ? pct(g.median_gap) : `${pct(-g.median_gap)} above`}</td>
-                        <td className="r">{pct(g.sold_10_below, 0)}</td>
+                        <td data-label="Sales" className="r">{g.n.toLocaleString("en-US")}</td>
+                        <td data-label="Sold below estimate by" className="r">{g.median_gap >= 0 ? pct(g.median_gap) : `${pct(-g.median_gap)} above`}</td>
+                        <td data-label="Sold 10%+ below" className="r">{pct(g.sold_10_below, 0)}</td>
                       </tr>
                     );
                   })}
@@ -422,7 +422,7 @@ function Breakdown({
           </colgroup>
           <thead>
             <tr>
-              <th>&nbsp;</th>
+              <th className="blank">&nbsp;</th>
               <th className="r"><Explain term="sales_tested">Sales tested</Explain></th>
               <th className="r"><Explain term="typical_miss">Typical miss</Explain></th>
               <th className="r wide"><Explain term="within_10">Within 10%</Explain></th>
@@ -433,10 +433,10 @@ function Breakdown({
             {keys.map((k) => (
               <tr key={k}>
                 <td className="font-medium">{label(k)}</td>
-                <td className="r">{rows[k].n.toLocaleString("en-US")}</td>
-                <td className="r">{pct(rows[k].median_error)}</td>
-                <td className="r wide">{pct(rows[k].within_10, 0)}</td>
-                <td className="r text-slate">{leans(rows[k].bias)}</td>
+                <td data-label="Sales tested" className="r">{rows[k].n.toLocaleString("en-US")}</td>
+                <td data-label="Typical miss" className="r">{pct(rows[k].median_error)}</td>
+                <td data-label="Within 10%" className="r wide">{pct(rows[k].within_10, 0)}</td>
+                <td data-label="Leans" className="r text-slate">{leans(rows[k].bias)}</td>
               </tr>
             ))}
           </tbody>

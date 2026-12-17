@@ -30,8 +30,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             </button>
           </form>
         </div>
-        <div className="-mx-5 overflow-x-auto px-5 pb-3 md:hidden">
-          <Nav />
+        <div className="pb-2 md:hidden">
+          <Nav phone />
         </div>
       </StickyHeader>
       <main className="pt-9 pb-20">

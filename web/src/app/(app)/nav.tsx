@@ -12,10 +12,11 @@ const ITEMS = [
   { href: "/settings", label: "Settings" },
 ];
 
-export function Nav() {
+/** One row on a computer; on a phone, two rows of three, so every page is in sight without scrolling. */
+export function Nav({ phone = false }: { phone?: boolean }) {
   const pathname = usePathname();
   return (
-    <nav className="flex gap-6 text-[14.5px] whitespace-nowrap">
+    <nav className={phone ? "grid grid-cols-3 gap-x-4 gap-y-1 text-[15px]" : "flex gap-6 text-[14.5px] whitespace-nowrap"}>
       {ITEMS.map((item) => {
         const active =
           item.href === "/"
@@ -26,11 +27,11 @@ export function Nav() {
             key={item.href}
             href={item.href}
             aria-current={active ? "page" : undefined}
-            className={
+            className={`${phone ? "py-1.5" : ""} ${
               active
-                ? "font-medium text-ink underline decoration-patina decoration-2 underline-offset-[9px]"
+                ? `font-medium text-ink underline decoration-patina decoration-2 ${phone ? "underline-offset-[6px]" : "underline-offset-[9px]"}`
                 : "text-slate hover:text-ink"
-            }
+            }`}
           >
             {item.label}
           </Link>

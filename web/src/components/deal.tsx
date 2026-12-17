@@ -94,7 +94,7 @@ export function DealPanel({ d, ask, listingTaxes }: { d: Deal; ask: number; list
           ` The listing gives taxes of ${usd(listingTaxes!)} a month; the city's figure is used, since the gap is usually the condo abatement, which only owners who live there get.`}
       </p>
       <div className="mt-4">
-        <TablePanel minWidth={640} phoneMinWidth={420}>
+        <TablePanel minWidth={640} phoneMinWidth={0} stack={false}>
           <table className="data">
             <thead>
               <tr>

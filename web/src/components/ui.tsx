@@ -74,14 +74,21 @@ export function TablePanel({
   children,
   minWidth = 640,
   phoneMinWidth,
+  stack = true,
 }: {
   children: React.ReactNode;
   minWidth?: number;
   phoneMinWidth?: number;
+  /** On a phone, each row becomes a card: its first cell as the title, every other cell under its column's
+   *  name (each cell's data-label). Off for a ledger, whose rows read better as rows. */
+  stack?: boolean;
 }) {
-  const style = { "--mw": `${minWidth}px`, "--pmw": `${phoneMinWidth ?? minWidth}px` } as React.CSSProperties;
+  const style = {
+    "--mw": `${minWidth}px`,
+    "--pmw": stack ? "0px" : `${phoneMinWidth ?? minWidth}px`,
+  } as React.CSSProperties;
   return (
-    <TableScroll className="rounded-md border border-mortar bg-panel">
+    <TableScroll className={`rounded-md border border-mortar bg-panel ${stack ? "stack" : ""}`}>
       <div style={style} className="min-w-(--pmw) sm:min-w-(--mw)">
         {children}
       </div>

@@ -272,11 +272,11 @@ export default async function UnitPage({
                     return (
                       <tr key="neighborhood" className="text-slate">
                         <td colSpan={2}>Neighborhood&apos;s typical level</td>
-                        <td className="r wide">—</td>
-                        <td className="r">—</td>
-                        <td className="r wide">—</td>
-                        <td className="r font-medium text-ink">{usd(c.adjusted_psf)}</td>
-                        <td className="r">{totalWeight ? `${Math.round((c.weight / totalWeight) * 100)}%` : "—"}</td>
+                        <td data-label="Sq ft" className="r wide">—</td>
+                        <td data-label="Sold for" className="r">—</td>
+                        <td data-label="$/sq ft then" className="r wide">—</td>
+                        <td data-label="$/sq ft adjusted to this unit" className="r font-medium text-ink">{usd(c.adjusted_psf)}</td>
+                        <td data-label="Counts for" className="r">{totalWeight ? `${Math.round((c.weight / totalWeight) * 100)}%` : "—"}</td>
                       </tr>
                     );
                   }
@@ -285,17 +285,17 @@ export default async function UnitPage({
                   return (
                     <tr key={c.sale_id}>
                       <td className="whitespace-nowrap">{formatDate(s.sale_date)}</td>
-                      <td>
+                      <td data-label="Unit">
                         <Link href={`/units/${s.bbl}`} className="row-link">
                           {s.unit_label ?? "—"}
                         </Link>
                         {s.bbl === u.bbl && <span className="ml-2 text-[12px] text-slate">This unit</span>}
                       </td>
-                      <td className="r wide">{int(s.sqft)}</td>
-                      <td className="r">{usdShort(s.price)}</td>
-                      <td className="r wide">{s.sqft ? usd(Number(s.price) / s.sqft) : "—"}</td>
-                      <td className="r font-medium">{usd(c.adjusted_psf)}</td>
-                      <td className="r">{totalWeight ? `${Math.round((c.weight / totalWeight) * 100)}%` : "—"}</td>
+                      <td data-label="Sq ft" className="r wide">{int(s.sqft)}</td>
+                      <td data-label="Sold for" className="r">{usdShort(s.price)}</td>
+                      <td data-label="$/sq ft then" className="r wide">{s.sqft ? usd(Number(s.price) / s.sqft) : "—"}</td>
+                      <td data-label="$/sq ft adjusted to this unit" className="r font-medium">{usd(c.adjusted_psf)}</td>
+                      <td data-label="Counts for" className="r">{totalWeight ? `${Math.round((c.weight / totalWeight) * 100)}%` : "—"}</td>
                     </tr>
                   );
                 })}
@@ -339,10 +339,10 @@ export default async function UnitPage({
                   return (
                   <tr key={s.id} className={s.excluded || userOut ? "text-faint" : ""}>
                     <td className="whitespace-nowrap">{formatDate(s.sale_date)}</td>
-                    <td className="r">{usd(s.price)}</td>
-                    <td className="r wide">{u.sqft ? usd(Number(s.price) / u.sqft) : "—"}</td>
-                    <td className="text-[13px]">{notes.join("; ")}</td>
-                    <td className="r">
+                    <td data-label="Price" className="r">{usd(s.price)}</td>
+                    <td data-label="$/sq ft" className="r wide">{u.sqft ? usd(Number(s.price) / u.sqft) : "—"}</td>
+                    <td data-label="Notes" className="text-[13px]">{notes.join("; ")}</td>
+                    <td data-label="Flag" className="r">
                       <Link
                         href={`/sales/${s.id}/flag?return=/units/${u.bbl}`}
                         className="text-[13px] text-patina hover:underline hover:underline-offset-2"
@@ -726,8 +726,8 @@ function StatedList({ s }: { s: Stated }) {
           {rows.map((r, i) => (
             <tr key={`${r.label}-${i}`}>
               <td className="whitespace-nowrap">{r.label}</td>
-              <td className="font-medium">{r.value}</td>
-              <td className="wide text-[13px] text-slate">&ldquo;{r.quote}&rdquo;</td>
+              <td data-label="Read as" className="font-medium">{r.value}</td>
+              <td data-label="Its words" className="wide text-[13px] text-slate">&ldquo;{r.quote}&rdquo;</td>
             </tr>
           ))}
         </tbody>

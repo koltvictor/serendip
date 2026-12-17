@@ -86,3 +86,53 @@ def test_a_sites_newsletter_keeps_the_sites_name(monkeypatch):
         {"type": "text", "text": json.dumps({"listings": [REPLY["listings"][0]]})}]})
     reading = ai_read.read(_forward(), source="cityrealty")
     assert reading.source == "cityrealty" and reading.observations[0].source == "cityrealty"
+
+
+def _reply(payload, stop="end_turn"):
+    import json
+    return {"stop_reason": stop, "content": [{"type": "text", "text": json.dumps(payload)}]}
+
+
+def test_rentals_are_counted_not_listed(monkeypatch):
+    monkeypatch.setattr(ai_read, "_post", lambda body: _reply({"listings": [], "rentals": 42}))
+    reading = ai_read.read(_forward())
+    assert reading.observations == [] and "42 rentals" in reading.note
+
+
+def test_a_cut_off_reply_is_unreadable_not_a_retry(monkeypatch):
+    import pytest
+    monkeypatch.setattr(ai_read, "_post", lambda body: _reply({"listings": []}, stop="max_tokens"))
+    with pytest.raises(ai_read.Unreadable):
+        ai_read.read(_forward())
+
+
+def test_refused_pdfs_are_left_out_and_the_text_read(monkeypatch):
+    bodies = []
+    def fake_post(body):
+        bodies.append(body)
+        if any(block["type"] == "document" for block in body["messages"][0]["content"]):
+            raise ai_read.Refused("HTTP 400 the PDF is encrypted")
+        return _reply({"listings": [REPLY["listings"][0]], "rentals": 0})
+    monkeypatch.setattr(ai_read, "_post", fake_post)
+    reading = ai_read.read(_forward())
+    assert len(bodies) == 2 and len(reading.observations) == 1 and "refused by the AI reader" in reading.note
+
+
+def test_api_errors_say_what_went_wrong(monkeypatch):
+    import io, urllib.error, pytest
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    def fail(code, body):
+        def urlopen(request, timeout):
+            raise urllib.error.HTTPError(ai_read.API_URL, code, "x", {}, io.BytesIO(body))
+        return urlopen
+    monkeypatch.setattr(ai_read.urllib.request, "urlopen", fail(529, b'{"error": {"message": "Overloaded"}}'))
+    with pytest.raises(ai_read.Unavailable, match="HTTP 529 Overloaded"):
+        ai_read._post({})
+    monkeypatch.setattr(ai_read.urllib.request, "urlopen", fail(400, b'{"error": {"message": "bad pdf"}}'))
+    with pytest.raises(ai_read.Refused, match="HTTP 400 bad pdf"):
+        ai_read._post({})
+    def bad_header(request, timeout):
+        raise ValueError("Invalid header value")  # what http.client says about a stray character in the key
+    monkeypatch.setattr(ai_read.urllib.request, "urlopen", bad_header)
+    with pytest.raises(ai_read.Unavailable, match="character"):
+        ai_read._post({})

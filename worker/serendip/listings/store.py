@@ -18,7 +18,7 @@ from psycopg.types.json import Jsonb
 from ..city.parse import address_key
 from ..db import connect, get_state, set_state
 from . import ai_read, outcomes
-from .read import READER_VERSION, SITES, read_alert, unit_key
+from .read import READER_VERSION, SITES, Reading, read_alert, unit_key
 
 log = logging.getLogger("serendip.listings")
 RECORDED_BY = f"listing-reader-v{READER_VERSION}"
@@ -87,10 +87,18 @@ def run(database_url: str, storage, reread_failed: bool = False) -> dict:
                         counts["ai_read"] += 1
                         ai_left -= 1
                         _spend_ai(conn)
-                    except Exception as exc:  # the API is down or the key is wrong: try again next run
-                        log.warning("AI reader failed on document %s: %s", doc["id"], type(exc).__name__)
+                    except ai_read.Unavailable as exc:  # the API is down or the key or model is wrong: next run
+                        log.warning("AI reader unavailable (document %s): %s", doc["id"], exc)
                         counts["ai_errors"] = counts.get("ai_errors", 0) + 1
                         ai_left, ai_tried = 0, False
+                    except Exception as exc:  # this email: marked so it never blocks the rest, and counted
+                        why = str(exc) if isinstance(exc, ai_read.Unreadable) else f"{type(exc).__name__}: {exc}"
+                        log.warning("AI reader couldn't read document %s: %s", doc["id"], why)
+                        counts["ai_errors"] = counts.get("ai_errors", 0) + 1
+                        ai_left -= 1
+                        _spend_ai(conn)
+                        reading = Reading(source=reading.source, alert=False, observations=[], why=reading.why,
+                                          note=f"The AI reader couldn't read it: {why}"[:300])
             except Exception as exc:  # a broken email never stops the rest
                 log.exception("Couldn't read document %s", doc["id"])
                 if doc["parse_status"] == "parsed":

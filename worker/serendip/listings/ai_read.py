@@ -16,6 +16,8 @@ import json
 import logging
 import os
 import re
+import http.client
+import urllib.error
 import urllib.request
 from email import policy
 
@@ -24,6 +26,18 @@ from bs4 import BeautifulSoup
 from .read import Observation, Reading, split_address
 
 log = logging.getLogger("serendip.listings")
+
+
+class Unavailable(Exception):
+    """The API can't be used right now (down, busy, or the key or model is wrong): try again next run."""
+
+
+class Refused(Unavailable):
+    """The API refused the request (HTTP 400 or 413): usually a PDF it won't take."""
+
+
+class Unreadable(Exception):
+    """This email couldn't be read, and another try would go the same way: it's marked and not retried."""
 
 AI_READER_VERSION = "ai1"
 API_URL = "https://api.anthropic.com/v1/messages"
@@ -41,11 +55,12 @@ _ACCOUNT = re.compile(r"sign.?in|log.?in|verif|password|confirm|welcome|security
 INSTRUCTIONS = """You read emails that New York real estate agents receive: listing announcements, broker blasts,
 open house notices and price changes, sometimes forwarded, sometimes with listings attached as PDFs.
 
-List every apartment or home the email offers for sale or for rent, using only what the email states.
+List every apartment or home the email offers for sale, using only what the email states. Don't list
+rentals: count them in "rentals" (0 if there are none).
 - address: the building's street address with its number ("153 Chambers Street"). Skip a listing with no number.
 - unit: the apartment as written ("5A", "PH-B"), or null for a whole building or house.
-- deal: "sale" or "rental"; "other" for anything else (a commercial space, a parking spot).
-- price: the asking price in dollars (monthly rent for a rental), or null. previous_price: a price it says was
+- deal: "sale"; "other" for anything else for sale (a commercial space, a parking spot).
+- price: the asking price in dollars, or null. previous_price: a price it says was
   asked before (a price cut), or null.
 - event: what the email says happened: new, coming_soon, price_change, in_contract, sold, off_market,
   back_on_market, open_house, or other.
@@ -78,8 +93,9 @@ _LISTING = {
                  "beds", "baths", "sqft", "condition", "quote"],
     "additionalProperties": False,
 }
-SCHEMA = {"type": "object", "properties": {"listings": {"type": "array", "items": _LISTING}},
-          "required": ["listings"], "additionalProperties": False}
+SCHEMA = {"type": "object", "properties": {"listings": {"type": "array", "items": _LISTING},
+                                          "rentals": {"type": "integer"}},
+          "required": ["listings", "rentals"], "additionalProperties": False}
 
 
 def available() -> bool:
@@ -136,30 +152,64 @@ def gather(raw: bytes) -> tuple[str, list[bytes], list[str]]:
     return text[:MAX_CHARS], pdfs, skipped
 
 
+def _api_error(exc: urllib.error.HTTPError) -> str:
+    """The API's own words for an error (never anything of ours, so no key)."""
+    try:
+        return str(json.loads(exc.read()).get("error", {}).get("message", ""))[:200]
+    except Exception:
+        return ""
+
+
 def _post(body: dict) -> dict:
     request = urllib.request.Request(API_URL, data=json.dumps(body).encode(), method="POST", headers={
         "x-api-key": os.environ["ANTHROPIC_API_KEY"].strip(),
         "anthropic-version": os.environ.get("ANTHROPIC_VERSION", "2026-10-21"),
         "content-type": "application/json"})
-    with urllib.request.urlopen(request, timeout=120) as response:
-        return json.loads(response.read())
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as exc:
+        kind = Refused if exc.code in (400, 413) else Unavailable
+        raise kind(f"HTTP {exc.code} {_api_error(exc)}".strip()) from None
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        raise Unavailable(f"couldn't reach the API ({type(exc).__name__})") from None
+    except ValueError:  # http.client refuses a header value: a stray character in the key
+        raise Unavailable("the key in .env has a character it can't send; paste it again") from None
+    return json.loads(raw)
 
 
-def ask(text: str, pdfs: list[bytes]) -> list[dict]:
-    content: list[dict] = [{"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
-                                                            "data": base64.b64encode(p).decode()}} for p in pdfs]
-    content.append({"type": "text", "text": f"<email>\n{text}\n</email>"})
-    reply = _post({
+def _body(content: list[dict]) -> dict:
+    return {
         "model": os.environ.get("AI_READER_MODEL", "claude-haiku-5-5"),
-        "max_tokens": 8000,
+        "max_tokens": 32000,
         "system": INSTRUCTIONS,
         "messages": [{"role": "user", "content": content}],
         "output_config": {"format": {"type": "json_schema", "schema": SCHEMA}},
-    })
+    }
+
+
+def ask(text: str, pdfs: list[bytes]) -> tuple[list[dict], int, bool]:
+    """The listings, the number of rentals, and whether the PDFs had to be left out."""
+    words = {"type": "text", "text": f"<email>\n{text}\n</email>"}
+    documents = [{"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
+                                                 "data": base64.b64encode(p).decode()}} for p in pdfs]
+    pdfs_refused = False
+    try:
+        reply = _post(_body([*documents, words]))
+    except Refused:
+        if not documents:
+            raise  # refused with no PDFs: the setup, not the email
+        log.warning("The AI reader refused this email's PDFs; reading its text alone")
+        reply, pdfs_refused = _post(_body([words])), True
     if reply.get("stop_reason") == "max_tokens":
-        raise ValueError("the reply was cut off")
+        raise Unreadable("too many listings in one email")
     out = "".join(block.get("text", "") for block in reply.get("content", []) if block.get("type") == "text")
-    return json.loads(out).get("listings", [])
+    try:
+        found = json.loads(out)
+    except ValueError:
+        raise Unreadable("the reply wasn't readable") from None
+    rentals = found.get("rentals")
+    return found.get("listings", []), rentals if isinstance(rentals, int) and rentals >= 0 else 0, pdfs_refused
 
 
 def _number(v, lo: float, hi: float) -> float | None:
@@ -201,14 +251,16 @@ def observations(listings: list[dict], source: str = "forward") -> tuple[list[Ob
 def read(raw: bytes, source: str = "forward") -> Reading:
     """`source` is the listing site when a site sent it (a newsletter its alert reader doesn't know), else "forward"."""
     text, pdfs, skipped = gather(raw)
-    found = ask(text, pdfs)
+    found, rentals, pdfs_refused = ask(text, pdfs)
     obs, dropped = observations(found, source)
+    dropped["rentals"] += rentals
     parts = [f"Read by AI: {len(obs)} for sale in our neighborhoods"]
     parts += [f"{n} {what}" for what, n in (("rentals", dropped["rentals"]), ("elsewhere", dropped["elsewhere"]),
                                             ("unusable", dropped["unusable"])) if n]
     if pdfs:
-        parts.append(f"{len(pdfs)} PDF{'s' if len(pdfs) != 1 else ''} read")
+        n = f"{len(pdfs)} PDF{'s' if len(pdfs) != 1 else ''}"
+        parts.append(f"{n} refused by the AI reader, text read alone" if pdfs_refused else f"{n} read")
     if skipped:
         parts.append(f"not read: {', '.join(skipped[:3])}{'…' if len(skipped) > 3 else ''}")
-    return Reading(source=source, alert=bool(found), observations=obs,
+    return Reading(source=source, alert=bool(found or rentals), observations=obs,
                    why="listings" if obs else "not_alert", note="; ".join(parts))

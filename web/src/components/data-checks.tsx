@@ -19,7 +19,7 @@ type Issue = {
 const KINDS: Record<string, { title: string; why: string }> = {
   deed_without_sale: {
     title: "Sold on a deed, missing from the city's sales",
-    why: "A deed with a price in ACRIS and no matching sale in the city's sales file, so estimates can't use it. Usually a gap in how we read the city's file.",
+    why: "A deed with a price in ACRIS and no matching sale in the city's sales file. Mostly developer sales the city filed under the building's billing lot. Tested as comparable sales they made estimates worse, so they're left out; a deed from the last few weeks, before the city's file catches up, is used.",
   },
   price_disagrees: {
     title: "City price and deed price disagree",

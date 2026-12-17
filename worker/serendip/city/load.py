@@ -45,6 +45,12 @@ from .parse import (
 
 log = logging.getLogger("serendip.city")
 MATCH_WINDOW_DAYS = 45
+# The city's sales file runs weeks behind the deeds. A deed from the last FRESH_DEED_DAYS before the file's
+# newest sale, or after it, with no city sale to match, is taken as the sale: the accuracy test already
+# counts each sale as known when its deed is recorded, so this makes today's estimates see what the test
+# assumes. Older deeds with no city sale are mostly developer sales filed under the building's billing lot;
+# used as comps they made the test worse (December 2026), so they stay out (Data checks lists them).
+FRESH_DEED_DAYS = 60
 DEVELOPER_MIN_UNITS = 3
 
 
@@ -240,6 +246,26 @@ def match_deed(sale: dict, deeds: list) -> tuple | None:
     return best[1:] if best else None
 
 
+def deed_only_sales(deeds_by_lot: dict, lots_per_doc: dict, bbl_by_lot: dict, city_dates: dict, city_end: date) -> list[tuple]:
+    """Recent single-unit deeds with a price and no city sale within MATCH_WINDOW_DAYS: (bbl, doc id, deed)."""
+    fresh_from = city_end - timedelta(days=FRESH_DEED_DAYS)
+    out = []
+    for lot, deeds in deeds_by_lot.items():
+        bbl = bbl_by_lot.get(lot)
+        if not bbl:
+            continue
+        for doc_id, m, part in deeds:
+            when = m["document_date"]
+            if (not when or when < fresh_from or when > date.today() or (m["amount"] or 0) <= NOMINAL_MAX
+                    or lots_per_doc.get(doc_id, 1) > 1 or part == "P" or 0 < (m["percent"] or 0) < 100
+                    or m["doc_type"] in CORRECTION_TYPES):
+                continue
+            if any(abs((d - when).days) <= MATCH_WINDOW_DAYS for d in city_dates.get(bbl, ())):
+                continue
+            out.append((bbl, doc_id, m))
+    return out
+
+
 def fetch_party_flags(conn, doc_ids: set[str]) -> dict[str, dict]:
     known = {r["document_id"]: r for r in conn.execute(
         "select * from acris_doc_flags where document_id = any(%s)", (list(doc_ids),)
@@ -283,8 +309,15 @@ def run(database_url: str) -> dict:
         if m:
             matched[i] = m
 
+    city_dates: dict[str, list] = collections.defaultdict(list)
+    for s in sales:
+        city_dates[s["bbl"]].append(s["sale_date"])
+    bbl_by_lot = {(u["block"], u["lot"]): u["bbl"] for u in units.values()}
+    fresh = deed_only_sales(deeds_by_lot, lots_per_doc, bbl_by_lot, city_dates,
+                            max((s["sale_date"] for s in sales), default=date.today()))
+
     with connect(database_url) as conn:
-        flags_by_doc = fetch_party_flags(conn, {m[0] for m in matched.values()})
+        flags_by_doc = fetch_party_flags(conn, {m[0] for m in matched.values()} | {d for _b, d, _m in fresh})
 
         # Developer = an entity grantor on deeds for at least N units of the same building.
         grantor_units: dict[tuple, set] = collections.defaultdict(set)
@@ -293,6 +326,11 @@ def run(database_url: str) -> dict:
             if u and u["condo_number"]:
                 for k in flags_by_doc[doc_id]["grantor_keys"]:
                     grantor_units[(u["condo_number"], k)].add(sales[i]["bbl"])
+        for bbl, doc_id, _m in fresh:
+            u = units.get(bbl)
+            if u and u["condo_number"]:
+                for k in flags_by_doc[doc_id]["grantor_keys"]:
+                    grantor_units[(u["condo_number"], k)].add(bbl)
 
         # Buildings
         by_condo: dict[str, list] = collections.defaultdict(list)
@@ -427,6 +465,19 @@ def run(database_url: str) -> dict:
             sale_rows.append([s["bbl"], s["sale_date"], s["price"], s["source"], s["building_class"], doc_id, doc_type,
                               recorded, known, flags, u])
 
+        # Recent deeds the city's file hasn't caught up with (FRESH_DEED_DAYS).
+        for bbl, doc_id, m in fresh:
+            u = units.get(bbl)
+            if not u or u["condo_number"] not in building_ids or bbl not in kept:
+                continue
+            pf = flags_by_doc[doc_id]
+            flags = ["deed_only"] + [f for f in ("same_party", "referee", "executor") if pf[f]]
+            if any(len(grantor_units[(u["condo_number"], k)]) >= DEVELOPER_MIN_UNITS for k in pf["grantor_keys"]):
+                flags.append("developer")
+            sale_rows.append([bbl, m["document_date"], m["amount"], "acris_deed", None, doc_id, m["doc_type"],
+                              m["recorded_date"], m["recorded_date"] or m["document_date"] + timedelta(days=30), flags, u])
+            counts["deed_sales_added"] += 1
+
         # Prices far outside the building's range are data errors or non-market deals.
         psf_by_condo = collections.defaultdict(list)
         for r in sale_rows:
@@ -463,6 +514,15 @@ def run(database_url: str) -> dict:
                 """,
                 sale_rows,
         )
+        # A deed sale the city's file now has (or a deed no longer recent and unmatched) stops counting.
+        current = [r for r in sale_rows if r[3] == "acris_deed"]
+        counts["deed_only_retired"] = conn.execute(
+            """update sales set excluded = true, flags = array_append(flags, 'retired')
+               where source = 'acris_deed' and not 'retired' = any(flags)
+                 and not exists (select 1 from unnest(%s::text[], %s::date[], %s::numeric[]) as k(bbl, d, p)
+                                 where k.bbl = sales.bbl and k.d = sales.sale_date and k.p = sales.price)""",
+            ([r[0] for r in current], [r[1] for r in current], [r[2] for r in current]),
+        ).rowcount
         conn.commit()
 
         # History and signals

@@ -169,3 +169,22 @@ def test_penthouses_without_a_floor_go_on_the_top_floor():
     assert top_floors(labels, {**floors, "ph29": None}, 12) == {"ph": 12, "phb": 12, "ph29": 12}
     assert top_floors({"ph": "PH"}, {"ph": None}, None) == {}  # nothing to place it by
     assert is_penthouse("Penthouse") and is_penthouse("PH 2") and not is_penthouse("TH1") and not is_penthouse("4A")
+
+
+def test_recent_deeds_with_no_city_sale_become_sales():
+    from datetime import date
+    from serendip.city.load import deed_only_sales
+    deed = lambda day, amount=2_000_000, doc_type="DEED", percent=100: {
+        "document_date": day, "amount": amount, "doc_type": doc_type, "percent": percent, "recorded_date": day}
+    deeds_by_lot = {(100, 1001): [("fresh", deed(date(2026, 11, 20)), ""),        # after the city's file: a sale
+                                  ("old", deed(date(2021, 5, 1)), ""),            # old, unmatched: left out
+                                  ("matched", deed(date(2026, 10, 5)), "")],      # the city has it
+                    (100, 1002): [("cheap", deed(date(2026, 11, 2), amount=10), ""),
+                                  ("corr", deed(date(2026, 11, 2), doc_type="CORRD"), ""),
+                                  ("part", deed(date(2026, 11, 2), percent=50), ""),
+                                  ("pp", deed(date(2026, 11, 2)), "P"),
+                                  ("two", deed(date(2026, 11, 2)), "")]}
+    bbls = {(100, 1001): "1001001001", (100, 1002): "1001001002"}
+    city = {"1001001001": [date(2026, 10, 1)]}
+    found = deed_only_sales(deeds_by_lot, {"two": 2}, bbls, city, city_end=date(2026, 10, 30))
+    assert [(b, d) for b, d, _m in found] == [("1001001001", "fresh")]

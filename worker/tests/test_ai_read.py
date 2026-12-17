@@ -70,3 +70,19 @@ def test_off_without_a_key(monkeypatch):
     assert not ai_read.available()
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     assert ai_read.available()
+
+
+def test_account_mail_is_never_sent_out():
+    def mail(subject):
+        m = EmailMessage(); m["Subject"] = subject; m.set_content("x"); return m.as_bytes()
+    assert ai_read.account_mail(mail("Sign in to CityRealty"))
+    assert ai_read.account_mail(mail("Welcome to StreetEasy! Let's Get Started!"))
+    assert not ai_read.account_mail(mail("PRICE CUTS: $5M off Tribeca loft with Keith Haring mural"))
+
+
+def test_a_sites_newsletter_keeps_the_sites_name(monkeypatch):
+    import json
+    monkeypatch.setattr(ai_read, "_post", lambda body: {"stop_reason": "end_turn", "content": [
+        {"type": "text", "text": json.dumps({"listings": [REPLY["listings"][0]]})}]})
+    reading = ai_read.read(_forward(), source="cityrealty")
+    assert reading.source == "cityrealty" and reading.observations[0].source == "cityrealty"

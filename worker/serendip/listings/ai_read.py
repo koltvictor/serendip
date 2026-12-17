@@ -35,6 +35,8 @@ EVENTS = {"new": "new", "coming_soon": "new", "price_change": "price_change", "i
           "other": "seen"}
 _CONTACT = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+|\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}")
 _ADDRESS = re.compile(r"^\d+[A-Z]?(-\d+)?\s+\S")
+# Account mail is never sent out to be read: a sign-in email carries a login link.
+_ACCOUNT = re.compile(r"sign.?in|log.?in|verif|password|confirm|welcome|security code|one.time|activate", re.I)
 
 INSTRUCTIONS = """You read emails that New York real estate agents receive: listing announcements, broker blasts,
 open house notices and price changes, sometimes forwarded, sometimes with listings attached as PDFs.
@@ -82,6 +84,12 @@ SCHEMA = {"type": "object", "properties": {"listings": {"type": "array", "items"
 
 def available() -> bool:
     return bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
+
+
+def account_mail(raw: bytes) -> bool:
+    """A sign-in, verification or welcome email: nothing to read, and a link that shouldn't leave the server."""
+    subject = email.message_from_bytes(raw, policy=policy.default)["Subject"] or ""
+    return bool(_ACCOUNT.search(str(subject)))
 
 
 def gather(raw: bytes) -> tuple[str, list[bytes], list[str]]:
@@ -158,7 +166,7 @@ def _number(v, lo: float, hi: float) -> float | None:
     return float(v) if isinstance(v, (int, float)) and lo <= v <= hi else None
 
 
-def observations(listings: list[dict]) -> tuple[list[Observation], dict]:
+def observations(listings: list[dict], source: str = "forward") -> tuple[list[Observation], dict]:
     """Checked observations of apartments for sale in our neighborhoods (or not said), and what was dropped."""
     out, dropped = [], {"rentals": 0, "elsewhere": 0, "unusable": 0}
     for item in listings:
@@ -178,7 +186,7 @@ def observations(listings: list[dict]) -> tuple[list[Observation], dict]:
         quote = _CONTACT.sub("[removed]", str(item.get("quote") or ""))[:200]
         beds = _number(item.get("beds"), 0, 12)
         out.append(Observation(
-            source="forward", street=street, unit=parsed_unit or unit,
+            source=source, street=street, unit=parsed_unit or unit,
             price=int(p) if (p := _number(item.get("price"), 100_000, 200_000_000)) else None,
             event=EVENTS.get(item.get("event"), "seen"), url=None, source_id=None, label=quote or None,
             home_type=None if item.get("home_type") in (None, "unknown") else item["home_type"],
@@ -190,10 +198,11 @@ def observations(listings: list[dict]) -> tuple[list[Observation], dict]:
     return out, dropped
 
 
-def read(raw: bytes) -> Reading:
+def read(raw: bytes, source: str = "forward") -> Reading:
+    """`source` is the listing site when a site sent it (a newsletter its alert reader doesn't know), else "forward"."""
     text, pdfs, skipped = gather(raw)
     found = ask(text, pdfs)
-    obs, dropped = observations(found)
+    obs, dropped = observations(found, source)
     parts = [f"Read by AI: {len(obs)} for sale in our neighborhoods"]
     parts += [f"{n} {what}" for what, n in (("rentals", dropped["rentals"]), ("elsewhere", dropped["elsewhere"]),
                                             ("unusable", dropped["unusable"])) if n]
@@ -201,5 +210,5 @@ def read(raw: bytes) -> Reading:
         parts.append(f"{len(pdfs)} PDF{'s' if len(pdfs) != 1 else ''} read")
     if skipped:
         parts.append(f"not read: {', '.join(skipped[:3])}{'…' if len(skipped) > 3 else ''}")
-    return Reading(source="forward", alert=bool(found), observations=obs,
+    return Reading(source=source, alert=bool(found), observations=obs,
                    why="listings" if obs else "not_alert", note="; ".join(parts))

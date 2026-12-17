@@ -64,8 +64,9 @@ def run(database_url: str, storage, reread_failed: bool = False) -> dict:
                            and split_part(sender, '@', 2) ~ '({domains})$')
                        or (parse_status in ('parsed', 'failed') and meta #>> '{{reader,why}}' in ('listings', 'unreadable')
                            and coalesce(meta #>> '{{reader,version}}', '1') <> %s)
-                       -- mail from no listing site: read once by the AI reader when it's on
-                       or (%s and parse_status = 'ignored' and meta #>> '{{reader,why}}' = 'sender'
+                       -- mail from no listing site, and a site's newsletters its alert reader doesn't know:
+                       -- read once by the AI reader when it's on
+                       or (%s and parse_status = 'ignored' and meta #>> '{{reader,why}}' in ('sender', 'not_alert')
                            and coalesce(meta #>> '{{reader,ai}}', '') <> %s))
                 order by received_at""",
             (statuses, READER_VERSION, ai_on, ai_read.AI_READER_VERSION),
@@ -77,10 +78,12 @@ def run(database_url: str, storage, reread_failed: bool = False) -> dict:
             try:
                 raw = storage.get(doc["storage_key"])
                 reading = read_alert(raw)
-                if reading.why == "sender" and ai_on and ai_left > 0:
+                if reading.why in ("sender", "not_alert") and ai_on and ai_read.account_mail(raw):
+                    ai_tried = True  # account mail is never sent out; marked so it isn't picked up again
+                elif reading.why in ("sender", "not_alert") and ai_on and ai_left > 0:
                     ai_tried = True
                     try:
-                        reading = ai_read.read(raw)
+                        reading = ai_read.read(raw, reading.source if reading.why == "not_alert" else "forward")
                         counts["ai_read"] += 1
                         ai_left -= 1
                         _spend_ai(conn)

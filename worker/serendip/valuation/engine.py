@@ -41,6 +41,7 @@ class Params:
     # so two near-identical sales can't make it throw out the rest of the building.
     trim_min_mad: float = 0.05
     index_min_sales: int = 15
+    index_quarters: int = 4  # the price index is the median of this many quarters' sales
     rough_max_age_years: float = 10.0
     rough_half_life_years: float = 3.0
     rough_shrink: float = 0.25  # weight of the neighborhood's typical level, in sale-weights
@@ -207,7 +208,7 @@ class Valuer:
         for nb in {k[0] for k in grouped}:
             quarters = [q for (n, q) in grouped if n == nb]
             for q in range(min(quarters), key + 1):
-                values = [v for qq in range(q - 3, q + 1) for v in grouped.get((nb, qq), [])]
+                values = [v for qq in range(q - self.params.index_quarters + 1, q + 1) for v in grouped.get((nb, qq), [])]
                 if len(values) >= self.params.index_min_sales:
                     idx[(nb, q)] = statistics.median(values)
                 elif (nb, q - 1) in idx:

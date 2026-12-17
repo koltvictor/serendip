@@ -165,7 +165,7 @@ export default async function AccuracyPage() {
         >
           <Facts
             items={[
-              { label: "Typical miss, exam", help: "typical_miss", value: pct(s.exam.median_error), note: `${s.exam.n.toLocaleString("en-US")} resales since ${examFrom}` },
+              { label: "Typical miss, exam", help: "typical_miss", value: pct(s.exam.median_error), note: `${s.exam.n.toLocaleString("en-US")} resales; leans ${leans(s.exam.bias).toLowerCase()}` },
               { label: "Typical miss, earlier", help: "typical_miss", value: pct(s.tuning?.median_error), note: `${(s.tuning?.n ?? 0).toLocaleString("en-US")} resales before then` },
               { label: "Within 10%, exam", help: "within_10", value: pct(s.exam.within_10, 0), note: `Earlier: ${pct(s.tuning?.within_10, 0)}` },
               ...(s.exam_rough && s.exam_rough.n > 0

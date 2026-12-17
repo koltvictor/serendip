@@ -5,7 +5,7 @@ import { Explain } from "@/components/explain";
 import { SiteLinks } from "@/components/listing";
 import { ButtonLink, Facts, PageHeader, Section, TablePanel } from "@/components/ui";
 import { one, query } from "@/lib/db";
-import { dealFor, loadAssumptions, loadTypicalMiss, loadUnitDealData } from "@/lib/deal-data";
+import { dealFor, loadAssumptions, loadUnitDealData } from "@/lib/deal-data";
 import type { Deal } from "@/lib/deals";
 import { int, pct, usdShort } from "@/lib/flags";
 import { formatAgo, formatBytes, formatDate, formatUsd } from "@/lib/format";
@@ -16,6 +16,7 @@ import {
   gapWords,
   inPriceRange,
   listingName,
+  kindFor,
   loadBars,
   sortListings,
 } from "@/lib/listings";
@@ -55,15 +56,11 @@ export default async function BriefPage() {
   ]);
   const inRange = sortListings(listings.rows, bars).filter(({ l }) => inPriceRange(l, bars));
   const priced = inRange.filter(({ l }) => l.bbl && l.ask_price != null && l.predicted_price != null);
-  const [dealData, assumptions, miss] = await Promise.all([
-    loadUnitDealData(priced.map(({ l }) => l.bbl!)),
-    loadAssumptions(),
-    loadTypicalMiss(),
-  ]);
+  const [dealData, assumptions] = await Promise.all([loadUnitDealData(priced.map(({ l }) => l.bbl!)), loadAssumptions()]);
   const deals = new Map<string, Deal | null>(
     priced.map(({ l }) => [
       l.id,
-      dealFor(dealData.get(l.bbl!), l.ask_price, l.predicted_price, l.method === "rough" ? miss.rough : miss.comps, assumptions, l.sqft),
+      dealFor(dealData.get(l.bbl!), l.ask_price, l.predicted_price, bars.kinds[kindFor(l)]?.downside ?? null, assumptions, l.sqft),
     ]),
   );
   const sorted = inRange.map((r) => ({ ...r, d: deals.get(r.l.id) ?? null }));
@@ -97,7 +94,7 @@ export default async function BriefPage() {
       {cheap.length > 0 && (
         <Section
           title={`Priced below value: ${cheap.length}`}
-          note={`Listed further below today's estimate than the estimate's own error can explain, before any work.${cheapAll.length > cheap.length ? " Listings in the list above aren't repeated." : ""}`}
+          note={`Listed far enough below today's estimate that our own error rarely explains it (fewer than 1 in 20 past estimates for units like it were that far too high), before any work.${cheapAll.length > cheap.length ? " Listings in the list above aren't repeated." : ""}`}
         >
           <DealTable rows={cheap} />
         </Section>

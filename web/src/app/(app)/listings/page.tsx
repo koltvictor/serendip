@@ -5,17 +5,19 @@ import { DealLabel } from "@/components/deal";
 import { SiteLinks, VerdictLabel } from "@/components/listing";
 import { Empty, Facts, PageHeader, TablePanel } from "@/components/ui";
 import { one, query } from "@/lib/db";
-import { dealFor, loadAssumptions, loadTypicalMiss, loadUnitDealData } from "@/lib/deal-data";
+import { dealFor, loadAssumptions, loadUnitDealData } from "@/lib/deal-data";
 import type { Deal } from "@/lib/deals";
 import { int, usdShort } from "@/lib/flags";
 import { formatDate } from "@/lib/format";
 import {
+  type Bars,
   LISTING_SELECT,
   type ListingRow,
   daysListed,
   gapWords,
   inPriceRange,
   listingName,
+  kindFor,
   loadBars,
   sortListings,
 } from "@/lib/listings";
@@ -61,7 +63,7 @@ export default async function ListingsPage({ searchParams }: { searchParams: Pro
        from listings`,
     ),
   ]);
-  const deals = tab === "sale" ? await listingDeals(listings.rows) : new Map<string, Deal | null>();
+  const deals = tab === "sale" ? await listingDeals(listings.rows, bars) : new Map<string, Deal | null>();
   const n = (status: string) => counts.rows.find((r) => r.status === status)?.n ?? 0;
   const tabCount: Record<Tab, number> = { sale: n("active") + n("in_contract"), sold: n("sold"), withdrawn: n("off_market") };
   const total = tabCount.sale + tabCount.sold + tabCount.withdrawn;
@@ -106,13 +108,13 @@ export default async function ListingsPage({ searchParams }: { searchParams: Pro
 }
 
 /** The deal math for every listing with an asking price and an estimate, keyed by listing id. */
-async function listingDeals(rows: ListingRow[]): Promise<Map<string, Deal | null>> {
+async function listingDeals(rows: ListingRow[], bars: Bars): Promise<Map<string, Deal | null>> {
   const priced = rows.filter((l) => l.bbl && l.ask_price != null && l.predicted_price != null);
-  const [data, a, miss] = await Promise.all([loadUnitDealData(priced.map((l) => l.bbl!)), loadAssumptions(), loadTypicalMiss()]);
+  const [data, a] = await Promise.all([loadUnitDealData(priced.map((l) => l.bbl!)), loadAssumptions()]);
   return new Map(
     priced.map((l) => [
       l.id,
-      dealFor(data.get(l.bbl!), l.ask_price, l.predicted_price, l.method === "rough" ? miss.rough : miss.comps, a, l.sqft),
+      dealFor(data.get(l.bbl!), l.ask_price, l.predicted_price, bars.kinds[kindFor(l)]?.downside ?? null, a, l.sqft),
     ]),
   );
 }

@@ -23,7 +23,7 @@ export const GLOSSARY = {
   range_holds: "How often the real sale price landed inside the estimate's likely range, on past sales.",
   sales_tested: "How many real past sales this row is based on. A small number means a less reliable row.",
   cheap_bar:
-    "How far below its estimate a listing must be priced before we call it cheap. It's 1.5 times the typical miss, so the estimate's own error can't create a fake bargain.",
+    "How far below its estimate a listing must be priced before we call it cheap: far enough that, among past resales of units like it, our estimate was that far too high fewer than 1 time in 20. Harder units (penthouses, very large units, buildings with few sales) need a bigger discount.",
   typical_psf:
     "The middle price per square foot of the building's resales over the last two years. Developer sales are left out. Shown once there are at least three resales.",
   sales_3y:
@@ -47,7 +47,7 @@ export const GLOSSARY = {
   against_estimate:
     "How far the asking price sits below or above our estimate for the unit, as a share of the estimate. A $2M estimate with a $1.8M ask is 10% below.",
   verdict:
-    "Cheap: further below the estimate than the estimate's own error can explain (the bar on the Accuracy page). Close: within a fifth of that bar. Not cheap: below the estimate, but by no more than estimates usually miss by.",
+    "Cheap: far enough below the estimate that past estimates for units like it were that far too high fewer than 1 time in 20 (the bar on the Accuracy page). Close: within a fifth of that bar. Not cheap: below the estimate, but by an amount our own error often explains.",
   no_estimate_building:
     "The city's tax records don't list this building's apartments as condo units yet. Usually it's a new development or conversion still selling its first units, or a co-op. With no past sales there is nothing to compare against.",
   no_estimate:
@@ -78,7 +78,7 @@ export const GLOSSARY = {
   deal_verdict:
     "Clears the bar: profit and share both at or above the bar in Settings. Close: both within a fifth of it. Can't tell yet: a figure the math needs is missing, usually the unit's size.",
   deal_downside:
-    "The same deal if our estimate is high by its typical miss. If this is still positive, a typical estimating error doesn't sink the deal. About half our misses are bigger than that.",
+    "The same deal if our estimate is as far too high as it was 1 time in 10 for units like this. If this is still positive, all but the worst estimating errors leave the deal making money.",
   renovated_value:
     "Today's estimate plus what the work usually adds (Settings), but never above the building's top recent price per square foot: renovating past what the building sells for rarely pays back.",
   mansion_tax:

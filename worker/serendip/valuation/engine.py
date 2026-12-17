@@ -1,7 +1,7 @@
 """Version 1 valuation: same-building comparable sales, using only what was known on a date.
 
 Each comparable gives two readings of the target unit's value, then the two are averaged:
-  * price per square foot, adjusted for floor and size, and moved to today's prices with a
+  * price per square foot, adjusted for floor, size, the top floor and very large size, and moved to today's prices with a
     neighborhood index;
   * price relative to the city's assessed value, which the city splits between a building's units by
     their share in the condo, so it already reflects floor, size and position.
@@ -22,7 +22,7 @@ import statistics
 from dataclasses import dataclass, field
 from datetime import date
 
-MODEL_VERSION = "v1.3-stable-index"
+MODEL_VERSION = "v1.4-top-floor-size"
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,12 @@ class Params:
     rough_half_life_years: float = 3.0
     rough_shrink: float = 0.25  # weight of the neighborhood's typical level, in sale-weights
     rough_few_below: int = 3  # fewer own sales than this: the "few sales" rough level
+    # December 2026, with penthouse labels read as top floors: the top-floor term and the large-size curve
+    # each helped, together most (typical miss 8.33% to 8.26% on sales before April 2026, 8.86% to 8.77% on
+    # the final exam; rough estimates 12.1% to 11.2% and 14.4% to 13.9%). Pulling rough estimates toward
+    # buildings of the same era instead of the neighborhood made them worse, so it isn't here.
+    top_term: bool = True  # what being on the building's top floor (or a penthouse) adds
+    size_hinge_sqft: float | None = 2600.0  # above this size, price per sq ft follows its own slope
 
 
 @dataclass
@@ -62,6 +68,7 @@ class Sale:
     market_value: float | None
     flags: list[str]
     year_built: int | None = None
+    top: bool = False  # on its building's top floor, or a penthouse
 
     @property
     def lpsf(self) -> float:
@@ -88,6 +95,22 @@ class Target:
     line: str | None
     market_value: float | None
     before: date | None = None  # only comparables that sold before this date (the sale being predicted)
+    top: bool = False
+
+
+def _least_squares(xs: list[list[float]], ys: list[float], k: int) -> list[float] | None:
+    """Solve the normal equations for k coefficients (no intercept: the inputs are already centered)."""
+    a = [[sum(x[i] * x[j] for x in xs) for j in range(k)] + [sum(x[i] * y for x, y in zip(xs, ys))] for i in range(k)]
+    for col in range(k):
+        pivot = max(range(col, k), key=lambda r: abs(a[r][col]))
+        if abs(a[pivot][col]) < 1e-12:
+            return None
+        a[col], a[pivot] = a[pivot], a[col]
+        for r in range(k):
+            if r != col:
+                f = a[r][col] / a[col][col]
+                a[r] = [v - f * w for v, w in zip(a[r], a[col])]
+    return [a[i][k] / a[i][i] for i in range(k)]
 
 
 def quarter(d: date) -> int:
@@ -111,6 +134,8 @@ class Valuer:
     params: Params = field(default_factory=Params)
     floor_coef: float = 0.0
     size_coef: float = 0.0
+    top_coef: float = 0.0
+    hinge_coef: float = 0.0
     _by_building: dict = field(default_factory=dict, init=False)
     _index_cache: dict = field(default_factory=dict, init=False)
     _prior_cache: dict = field(default_factory=dict, init=False)
@@ -122,8 +147,26 @@ class Valuer:
         self._by_building = dict(by)
 
     # --- calibration -------------------------------------------------------
+    def _x(self, floor: float | None, sqft: float, top: bool) -> list[float]:
+        p = self.params
+        x = [floor or 0.0, math.log(sqft)]
+        if p.top_term:
+            x.append(1.0 if top else 0.0)
+        if p.size_hinge_sqft:
+            x.append(max(0.0, math.log(sqft / p.size_hinge_sqft)))
+        return x
+
+    def _unit_terms(self, floor: float | None, sqft: float, top: bool) -> float:
+        coefs = [self.floor_coef, self.size_coef]
+        if self.params.top_term:
+            coefs.append(self.top_coef)
+        if self.params.size_hinge_sqft:
+            coefs.append(self.hinge_coef)
+        return sum(c * v for c, v in zip(coefs, self._x(floor, sqft, top)))
+
     def fit(self, before: date) -> tuple[float, float, int]:
-        """Floor and size effects within a building and year, from sales known before `before`."""
+        """Floor, size (and top-floor, large-size) effects within a building and year, from sales known
+        before `before`: least squares on each group's differences from its own averages."""
         groups = collections.defaultdict(list)
         for s in self.sales:
             if s.known_date < before and s.floor is not None and not s.unusual:
@@ -132,22 +175,19 @@ class Valuer:
         for g in groups.values():
             if len(g) < 3:
                 continue
-            mf = statistics.mean(s.floor for s in g)
-            ms = statistics.mean(math.log(s.sqft) for s in g)
+            rows = [self._x(s.floor, s.sqft, s.top) for s in g]
+            means = [statistics.mean(col) for col in zip(*rows)]
             my = statistics.mean(s.lpsf for s in g)
-            for s in g:
-                xs.append((s.floor - mf, math.log(s.sqft) - ms))
+            for s, row in zip(g, rows):
+                xs.append([v - m for v, m in zip(row, means)])
                 ys.append(s.lpsf - my)
-        a = sum(x[0] * x[0] for x in xs)
-        b = sum(x[0] * x[1] for x in xs)
-        c = sum(x[1] * x[1] for x in xs)
-        d = sum(x[0] * y for x, y in zip(xs, ys))
-        e = sum(x[1] * y for x, y in zip(xs, ys))
-        det = a * c - b * b
-        if len(ys) < 50 or det == 0:
-            self.floor_coef, self.size_coef = 0.0, 0.0
-        else:
-            self.floor_coef, self.size_coef = (c * d - b * e) / det, (a * e - b * d) / det
+        k = len(xs[0]) if xs else 2
+        coefs = _least_squares(xs, ys, k) if len(ys) >= 50 else None
+        coefs = coefs or [0.0] * k
+        self.floor_coef, self.size_coef = coefs[0], coefs[1]
+        rest = coefs[2:]
+        self.top_coef = rest.pop(0) if self.params.top_term else 0.0
+        self.hinge_coef = rest.pop(0) if self.params.size_hinge_sqft else 0.0
         return self.floor_coef, self.size_coef, len(ys)
 
     # --- neighborhood price index (log $/sf, rolling four quarters) --------
@@ -181,7 +221,7 @@ class Valuer:
         level = idx.get((s.neighborhood, quarter(s.sale_date)))
         if level is None:
             return None
-        return s.lpsf - level - self.floor_coef * (floor or 0.0) - self.size_coef * math.log(s.sqft)
+        return s.lpsf - level - self._unit_terms(floor, s.sqft, s.top)
 
     def _neighborhood_effect(self, neighborhood: str, as_of: date, idx: dict) -> tuple[float, float] | None:
         """The neighborhood's typical normalized level, and the typical floor of the sales behind it."""
@@ -240,7 +280,7 @@ class Valuer:
             return None
         weight = sum(w for _e, w, _a, _c in reads)
         effect = (sum(e * w for e, w, _a, _c in reads) + shrink * prior) / (weight + shrink)
-        unit_terms = self.floor_coef * t_floor + self.size_coef * math.log(t.sqft)
+        unit_terms = self._unit_terms(t_floor, t.sqft, t.top)
         log_psf = now_level + effect + unit_terms
         price = math.exp(log_psf) * t.sqft
         total = weight + shrink
@@ -296,6 +336,11 @@ class Valuer:
                 w *= p.old_weight
             floor_adj = self.floor_coef * (t.floor - c.floor) if (t.floor is not None and c.floor is not None) else 0.0
             size_adj = self.size_coef * (math.log(t.sqft) - math.log(c.sqft))
+            if self.params.top_term:
+                size_adj += self.top_coef * ((1.0 if t.top else 0.0) - (1.0 if c.top else 0.0))
+            if self.params.size_hinge_sqft:
+                h = self.params.size_hinge_sqft
+                size_adj += self.hinge_coef * (max(0.0, math.log(t.sqft / h)) - max(0.0, math.log(c.sqft / h)))
             psf_reads.append((c.lpsf + time_adj + floor_adj + size_adj, w, age, c))
             if t.market_value and c.market_value:
                 mv_reads.append((math.log(c.price / c.market_value) + time_adj, w, age, c))

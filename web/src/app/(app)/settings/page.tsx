@@ -18,7 +18,7 @@ const GROUPS: { title: string; note: string; keys: string[] }[] = [
       "neighborhoods",
       "renovation_cushion",
       "near_miss_band",
-      "list_a_error_multiple",
+      "list_a_alarm_rate",
       "listing_quiet_days",
     ],
   },

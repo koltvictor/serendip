@@ -32,6 +32,7 @@ from .parse import (
     UNIT_CLASSES,
     floor_and_line,
     full_floor_floors,
+    top_floors,
     in_scope_blocks,
     label_from_address,
     clean_addresses,
@@ -358,6 +359,12 @@ def run(database_url: str) -> dict:
         floor_of: dict[str, int] = {}
         for b_id, labels in labels_by_building.items():
             floor_of.update(full_floor_floors(labels, stories_by_building.get(b_id)))
+        # A penthouse with no floor in its name ("PH", "PHA") is on the building's top floor.
+        floors_by_building: dict[int, dict[str, int | None]] = collections.defaultdict(dict)
+        for row in unit_rows:
+            floors_by_building[row[1]][row[0]] = floor_of.get(row[0], row[5])
+        for b_id, labels in labels_by_building.items():
+            floor_of.update(top_floors(labels, floors_by_building[b_id], stories_by_building.get(b_id)))
         unit_rows = [(*row[:5], floor_of.get(row[0], row[5]), *row[6:]) for row in unit_rows]
         conn.cursor().executemany(
                 """

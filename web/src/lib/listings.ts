@@ -1,5 +1,6 @@
 import { one, query } from "@/lib/db";
 import { pct, titleCase } from "@/lib/flags";
+import { type KindFigures, howOften, kindFor, oneIn } from "@/lib/kinds";
 
 /** One listing with today's estimate for its unit, if there is one. */
 export type ListingRow = {
@@ -34,6 +35,8 @@ export type ListingRow = {
   high_price: number | null;
   confidence: string | null;
   method: string | null;
+  kind_of_unit: string | null;
+  traits: string[] | null;
 };
 
 export const LISTING_SELECT = `
@@ -42,18 +45,20 @@ export const LISTING_SELECT = `
          l.ask_price::float, l.first_price::float, l.beds::float, l.baths::float, l.sqft, l.status,
          l.first_seen, l.last_seen, l.price_changed_at, l.sources, l.history,
          l.ended_on, l.ended_reason, l.sold_price::float, l.ask_at_sale::float, l.estimate_at_listing::float,
-         p.predicted_price::float, p.low_price::float, p.high_price::float, p.confidence, p.method
+         p.predicted_price::float, p.low_price::float, p.high_price::float, p.confidence, p.method,
+         p.segment->>'kind_of_unit' as kind_of_unit, p.segment->'traits' as traits
   from listings l
   left join buildings b on b.id = l.building_id
   left join units u on u.bbl = l.bbl
   left join predictions p on p.kind = 'live' and p.subject_kind = 'unit' and p.subject_id = l.bbl`;
 
-/** The cheap bar for each kind of estimate, from the latest accuracy test and the settings. */
+export { type KindFigures, KIND_LABELS, TRAIT_LABELS, howOften, kindFor, oneIn } from "@/lib/kinds";
+
+/** The bar for each kind of unit, from the latest accuracy test and the settings. */
 export type Bars = {
-  comps: number | null;
-  rough: number | null;
+  kinds: Record<string, KindFigures>;
+  alarmRate: number;
   near: number;
-  multiple: number;
   min: number;
   max: number;
   quietDays: number;
@@ -61,22 +66,17 @@ export type Bars = {
 
 export async function loadBars(): Promise<Bars> {
   const [run, settings] = await Promise.all([
-    one<{ comps: number | null; rough: number | null }>(
-      `select (summary->'resale'->>'median_error')::float as comps, (summary->'rough'->>'median_error')::float as rough
-       from accuracy_runs order by id desc limit 1`,
-    ),
+    one<{ kinds: Record<string, KindFigures> | null }>(`select summary->'kinds' as kinds from accuracy_runs order by id desc limit 1`),
     query<{ key: string; value: number }>(
       `select key, value from settings
-       where key in ('list_a_error_multiple', 'near_miss_band', 'price_min_usd', 'price_max_usd', 'listing_quiet_days')`,
+       where key in ('list_a_alarm_rate', 'near_miss_band', 'price_min_usd', 'price_max_usd', 'listing_quiet_days')`,
     ),
   ]);
   const s = (key: string, fallback: number) => Number(settings.rows.find((r) => r.key === key)?.value ?? fallback);
-  const multiple = s("list_a_error_multiple", 1.5);
   return {
-    comps: run?.comps != null ? run.comps * multiple : null,
-    rough: run?.rough != null ? run.rough * multiple : null,
+    kinds: run?.kinds ?? {},
+    alarmRate: s("list_a_alarm_rate", 0.05),
     near: s("near_miss_band", 0.2),
-    multiple,
     min: s("price_min_usd", 0),
     max: s("price_max_usd", Infinity),
     quietDays: s("listing_quiet_days", 135),
@@ -124,7 +124,9 @@ export function verdict(l: ListingRow, bars: Bars): Verdict {
     return { kind: "none", label: "No estimate", detail, short, gap: null, bar: null };
   }
   const gap = (l.predicted_price - l.ask_price) / l.predicted_price;
-  const bar = l.method === "rough" ? bars.rough : bars.comps;
+  const figures = bars.kinds[kindFor(l)];
+  const bar = figures?.bar ?? null;
+  const often = gap > 0 ? oneIn(howOften(figures, gap), gap, figures) : null;
   const ratio = l.ask_price / l.predicted_price;
   if (ratio > 1 + CHECK_GAP || ratio < 1 - CHECK_GAP) {
     return {
@@ -137,16 +139,28 @@ export function verdict(l: ListingRow, bars: Bars): Verdict {
     };
   }
   if (bar != null && gap >= bar) {
-    return { kind: "cheap", label: "Cheap", detail: `${pct(gap)} below the estimate. The bar is ${pct(bar)}.`, gap, bar };
+    return {
+      kind: "cheap",
+      label: "Cheap",
+      detail: `${pct(gap)} below the estimate. For units like this, past estimates were that far too high ${often} times, so it's unlikely to be our error alone. The bar is ${pct(bar)}.`,
+      gap,
+      bar,
+    };
   }
   if (bar != null && gap >= bar * (1 - bars.near)) {
-    return { kind: "close", label: "Close", detail: `${pct(gap)} below the estimate, just short of the ${pct(bar)} bar.`, gap, bar };
+    return {
+      kind: "close",
+      label: "Close",
+      detail: `${pct(gap)} below the estimate, just short of the ${pct(bar)} bar. Past estimates for units like this were that far too high ${often} times.`,
+      gap,
+      bar,
+    };
   }
   if (gap >= 0) {
     return {
       kind: "not_cheap",
       label: "Not cheap",
-      detail: `${pct(gap)} below the estimate, which is within the estimate's normal error.`,
+      detail: `${pct(gap)} below the estimate. Past estimates for units like this were that far too high ${often} times, so this could be our error.`,
       gap,
       bar,
     };

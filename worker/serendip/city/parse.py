@@ -163,13 +163,30 @@ def unit_bbl(block: int | str, lot: int | str) -> str:
     return f"1{int(block):05d}{int(lot):04d}"
 
 
+def _clean_label(label: str) -> str:
+    return re.sub(r"^(APT|UNIT|#|NO\.?)\s*", "", label.upper().strip()).replace(" ", "").replace("-", "")
+
+
+def is_penthouse(label: str | None) -> bool:
+    """'PH', 'PHA', 'PH-B', 'PH3', 'PH29B', 'PENTHOUSE': the building's top level, or a numbered floor of it."""
+    return bool(label) and _clean_label(label).startswith(("PH", "PENTHOUSE"))
+
+
 def floor_and_line(label: str | None) -> tuple[int | None, str | None]:
-    """'4A' -> (4, 'A'); '525' -> (5, '25'); 'S11C' -> (11, 'C'); 'PH2' -> (None, None)."""
+    """'4A' -> (4, 'A'); '525' -> (5, '25'); 'S11C' -> (11, 'C'); '5-E' -> (5, 'E'); '36M/N' -> (36, 'M');
+    'PH29B' -> (29, 'B'). A penthouse with no floor in its name ('PH', 'PHA', 'PH3') and a townhouse
+    ('TH1') give (None, None); `top_floors` places those penthouses on the building's top floor."""
     if not label:
         return None, None
-    s = re.sub(r"^(APT|UNIT|#|NO\.?)\s*", "", label.upper().strip()).replace(" ", "")
-    if s.startswith("PH") or s.startswith("TH"):
+    s = _clean_label(label)
+    if s.startswith("TH"):
         return None, None
+    if s.startswith("PENTHOUSE"):
+        return None, None
+    if s.startswith("PH"):
+        m = re.fullmatch(r"PH(\d{2})([A-Z]{0,2})", s)  # two digits: the floor ("PH53G"); one digit is a unit number
+        return (int(m.group(1)), m.group(2) or None) if m else (None, None)
+    s = re.sub(r"/[A-Z]$", "", s)  # a combined unit, "36M/N": its first letter is the line
     m = re.fullmatch(r"[A-Z]?(\d{1,2})([A-Z]{1,2})", s)
     if m:
         return int(m.group(1)), m.group(2)
@@ -177,6 +194,16 @@ def floor_and_line(label: str | None) -> tuple[int | None, str | None]:
     if m and len(s) >= 3:
         return int(m.group(1)), m.group(2)
     return None, None
+
+
+def top_floors(labels: dict[str, str | None], floors: dict[str, int], stories: float | None) -> dict[str, int]:
+    """Penthouses with no floor in their name, put on the building's top floor: the higher of its floor count
+    and the highest floor any of its units is known to be on. Returns bbl -> floor for those units."""
+    candidates = ([int(stories)] if stories else []) + [f for f in floors.values() if f is not None]
+    if not candidates:
+        return {}
+    top = max(candidates)
+    return {bbl: top for bbl, label in labels.items() if is_penthouse(label) and floors.get(bbl) is None}
 
 
 _BARE_NUMBER = re.compile(r"\d{1,2}")

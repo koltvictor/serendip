@@ -106,7 +106,7 @@ Section 7 comes from listing history and ACRIS.
 2. Location. Same-building comparisons absorb it. Flood zone (2007 and 2015 FEMA maps), landmark and
    historic district, and lots on the block with much more zoning room than is built (PLUTO) are checks
    on every building. School zones are still to add.
-3. The unit. Size and floor are read now (floor also from full-floor numbering, "2" to "10"). Bedrooms,
+3. The unit. Size and floor are read now (floor also from full-floor numbering, "2" to "10", and penthouses, placed on the top floor), with a measured top-floor premium and a separate slope for units of 2,600 sq ft and up. Bedrooms,
    baths (2.5 is kept), and square footage come in with listing alerts. Pasted listing text adds outdoor
    space, exposure, ceiling height, washer/dryer, keyed elevator and the like, stated facts only, each
    shown with its words. Layout still needs the floor plan.

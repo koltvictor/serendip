@@ -22,7 +22,7 @@ from .listings import store as listings
 from .valuation import run as valuation_run
 from .config import Config
 from .db import connect, get_state, set_state
-from .runs import job_run
+from .runs import job_run, reap
 from .storage import open_storage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -113,11 +113,15 @@ def main(argv: list[str]) -> int:
         log.info("Applied migrations: %s", ", ".join(applied))
 
     jobs = make_jobs(config)
+    # Runs the last worker was in the middle of died with it (a deploy restarts the worker).
+    reap(config.database_url)
     scheduler = BlockingScheduler(timezone=config.market_tz)
     common = {"max_instances": 1, "coalesce": True, "misfire_grace_time": 300}
     scheduler.add_job(jobs["intake"], "interval", minutes=config.intake_interval_minutes, id="intake", **common)
     scheduler.add_job(jobs["valuation_if_requested"], "interval", minutes=config.intake_interval_minutes,
                       id="valuation_if_requested", **common)
+    # A one-off run started by hand (docker compose exec) can die without the scheduler restarting.
+    scheduler.add_job(lambda: reap(config.database_url), "interval", minutes=30, id="reap", **common)
     scheduler.add_job(jobs["backup"], CronTrigger(hour=3, minute=30, timezone=config.market_tz), id="backup", **common)
     scheduler.add_job(jobs["housekeeping"], CronTrigger(hour=4, minute=0, timezone=config.market_tz), id="housekeeping", **common)
     # City records refresh weekly; ACRIS and DOF update on their own weekly-to-monthly cycles.

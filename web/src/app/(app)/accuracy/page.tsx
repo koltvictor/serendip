@@ -7,6 +7,7 @@ import { Empty, Facts, PageHeader, Section, TablePanel } from "@/components/ui";
 import { one, query } from "@/lib/db";
 import { SALE_REASONS, SIGNALS, UNIT_REASONS, leans, pct, titleCase, usdShort } from "@/lib/flags";
 import { formatDate, formatWhen } from "@/lib/format";
+import { type KindFigures, KIND_LABELS, TRAIT_LABELS } from "@/lib/listings";
 import { firstName } from "@/lib/people";
 
 type Metric = { n: number; median_error?: number; within_5?: number; within_10?: number; bias?: number };
@@ -23,6 +24,13 @@ type Summary = {
   by_confidence: Record<string, Metric>;
   by_comp_age: Record<string, Metric>;
   range?: { coverage: number; half_width: Record<string, number> };
+  kinds?: Record<string, KindFigures>;
+  alarm_rate?: number;
+  tuning?: Metric;
+  exam?: Metric;
+  exam_rough?: Metric;
+  exam_from?: string;
+  calibration_check?: { overall: { n: number; inside?: number; false_cheap?: number } };
   gate: number;
   lag_days: number;
   from: string;
@@ -53,11 +61,13 @@ const ERA: Record<string, string> = {
 const CONF: Record<string, string> = { high: "High confidence", medium: "Medium confidence", low: "Low confidence" };
 
 export default async function AccuracyPage() {
-  const [run, multiple, flags] = await Promise.all([
+  const [run, refresh, flags] = await Promise.all([
     one<{ run_at: Date; model_version: string; summary: Summary; gate_pass: boolean | null }>(
       "select run_at, model_version, summary, gate_pass from accuracy_runs order by id desc limit 1",
     ),
-    one<{ value: number }>("select value from settings where key = 'list_a_error_multiple'"),
+    one<{ status: string; started_at: Date; finished_at: Date | null }>(
+      "select status, started_at, finished_at from job_runs where job = 'city' order by id desc limit 1",
+    ),
     query<Flag>(
       `select f.id::text, f.subject_kind as kind, f.reason, f.asset_id as bbl, f.value_usd, f.estimate_usd, f.note,
               f.created_by, f.created_at,
@@ -86,11 +96,13 @@ export default async function AccuracyPage() {
   }
   const s = run.summary;
   const miss = s.resale.median_error ?? 0;
-  const times = Number(multiple?.value ?? 1.5);
-  const bar = miss * times;
-  const roughMiss = s.rough?.median_error ?? null;
+  const kinds = s.kinds ?? {};
+  const ordinary = kinds.standard;
+  const bar = ordinary?.bar ?? null;
+  const alarm = Math.round(1 / (s.alarm_rate ?? 0.05));
   const inside = Math.round((s.range?.coverage ?? 0.8) * 10);
-  const widths = s.range?.half_width;
+  const check = s.calibration_check?.overall;
+  const examFrom = s.exam_from ? formatDate(new Date(`${s.exam_from}T12:00:00Z`)) : null;
 
   return (
     <div>
@@ -116,8 +128,8 @@ export default async function AccuracyPage() {
             </p>
             {!run.gate_pass && (
               <p className="mt-1 text-[14px] text-slate">
-                City records can&apos;t see condition, views or outdoor space. Reading those from listings is the next
-                step and should close most of the gap.
+                City records can&apos;t see condition, views or outdoor space, which cause most of the remaining misses.
+                Listings tell us those as they sell, so the gap narrows over months, not weeks.
               </p>
             )}
           </div>
@@ -141,35 +153,100 @@ export default async function AccuracyPage() {
             label: "Likely range holds",
             help: "range_holds",
             value: `${inside} in 10`,
-            note: widths ? `About ±${Math.round(widths.high * 100)}% at high confidence` : "Of past sales",
+            note: ordinary ? `About ±${Math.round((Math.exp(ordinary.range) - 1) * 100)}% for an ordinary unit` : "Of past sales",
           },
         ]}
       />
+
+      {s.exam && s.exam.n > 0 && (
+        <Section
+          title="The final exam"
+          note={`Resales since ${examFrom} are graded on their own and never used to choose how estimates are made. A change to the method stays only if it holds up here too.`}
+        >
+          <Facts
+            items={[
+              { label: "Typical miss, exam", help: "typical_miss", value: pct(s.exam.median_error), note: `${s.exam.n.toLocaleString("en-US")} resales since ${examFrom}` },
+              { label: "Typical miss, earlier", help: "typical_miss", value: pct(s.tuning?.median_error), note: `${(s.tuning?.n ?? 0).toLocaleString("en-US")} resales before then` },
+              { label: "Within 10%, exam", help: "within_10", value: pct(s.exam.within_10, 0), note: `Earlier: ${pct(s.tuning?.within_10, 0)}` },
+              ...(s.exam_rough && s.exam_rough.n > 0
+                ? [{ label: "Rough estimates, exam", help: "typical_miss" as const, value: pct(s.exam_rough.median_error), note: `${s.exam_rough.n} resales` }]
+                : []),
+            ]}
+          />
+        </Section>
+      )}
 
       <WorkedExample
         miss={miss}
         within10={s.resale.within_10 ?? null}
         bias={s.resale.bias ?? null}
         inside={inside}
-        halfWidth={widths?.high ?? null}
+        halfWidth={ordinary ? Math.exp(ordinary.range) - 1 : null}
         bar={bar}
+        alarm={alarm}
       />
 
       <Section title="What this means for deals">
         <p className="max-w-[68ch]">
-          A listing has to be at least <strong className="font-[620]">{pct(bar)}</strong>{" "}
-          <Explain term="cheap_bar">below its estimate</Explain> before it
-          counts as cheap. That&apos;s {times} times the typical miss, which keeps most estimating errors off the
-          list but not all: about half our misses are under the typical miss, and some are two or three times
-          it. A listing on the list is worth a look, not proof of a deal. Every point of accuracy gained lowers
-          that bar and lets more real deals through.
+          A listing counts as <Explain term="cheap_bar">cheap</Explain> only when, among past resales of units like it,
+          our estimate was that far too high fewer than 1 time in {alarm}. Estimates miss by more for some units than
+          others, so how far below the estimate that is depends on the kind of unit.
         </p>
-        {roughMiss != null && (
-          <p className="mt-3 max-w-[68ch]">
-            In buildings that rarely sell, the estimate is rough, so the bar is higher: at least{" "}
-            <strong className="font-[620]">{pct(roughMiss * times)}</strong> below.
-          </p>
-        )}
+        <TablePanel minWidth={640} phoneMinWidth={420}>
+          <table className="data table-fixed">
+            <colgroup>
+              <col />
+              <col className="w-[96px]" />
+              <col className="w-[104px]" />
+              <col className="w-[110px]" />
+              <col className="w-[136px]" />
+              <col className="w-[120px]" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Kind of unit</th>
+                <th className="r"><Explain term="sales_tested">Resales</Explain></th>
+                <th className="r"><Explain term="typical_miss">Typical miss</Explain></th>
+                <th className="r"><Explain term="likely_range">Likely range</Explain></th>
+                <th className="r"><Explain term="cheap_bar">Cheap at</Explain></th>
+                <th className="r"><Explain term="deal_downside">Downside</Explain></th>
+              </tr>
+            </thead>
+            <tbody>
+              {Object.keys(KIND_LABELS)
+                .filter((k) => kinds[k])
+                .map((k) => {
+                  const f = kinds[k];
+                  return (
+                    <tr key={k}>
+                      <td className="font-medium">{KIND_LABELS[k]}</td>
+                      <td className="r">{f.n.toLocaleString("en-US")}</td>
+                      <td className="r">{pct(f.typical)}</td>
+                      <td className="r">±{Math.round((Math.exp(f.range) - 1) * 100)}%</td>
+                      <td className="r">{pct(f.bar)} below</td>
+                      <td className="r">{pct(f.downside)} high</td>
+                    </tr>
+                  );
+                })}
+            </tbody>
+          </table>
+        </TablePanel>
+        <p className="mt-3 max-w-[68ch] text-[14px] text-slate">
+          Hard traits: {Object.values(TRAIT_LABELS).join(", ")}. Each one made past estimates miss by more. Downside is
+          how far too high our estimate was 1 time in 10 for that kind of unit; every deal shows what&apos;s left if
+          it&apos;s that far off.
+        </p>
+        <p className="mt-3 max-w-[68ch]">
+          A listing on the list is worth a look, not proof of a deal: 1 in {alarm} is rare, not never.
+          {check?.false_cheap != null && check.inside != null && (
+            <>
+              {" "}Set from sales before {examFrom} alone, the bar would have let through {pct(check.false_cheap)} of the
+              final exam&apos;s resales as false bargains (the aim is {pct(s.alarm_rate ?? 0.05, 0)}), and{" "}
+              {pct(check.inside, 0)} landed inside their likely range (the aim is {pct(s.range?.coverage ?? 0.8, 0)}).
+              Recent sales have been a little harder to estimate than earlier ones.
+            </>
+          )}
+        </p>
       </Section>
 
       {flagSection}
@@ -188,7 +265,7 @@ export default async function AccuracyPage() {
               {
                 label: "Likely range holds",
                 value: `${inside} in 10`,
-                note: widths?.rough ? `About ±${Math.round(widths.rough * 100)}%` : "Of past sales",
+                note: kinds.rough ? `About ±${Math.round((Math.exp(kinds.rough.range) - 1) * 100)}%` : "Of past sales",
               },
             ]}
           />
@@ -256,6 +333,12 @@ export default async function AccuracyPage() {
         New units sold by the developer are tested separately, because developers price a whole building at once:
         typical miss {pct(s.developer.median_error)} over {s.developer.n.toLocaleString("en-US")} sales. Last tested{" "}
         {formatWhen(run.run_at)}, estimate method {run.model_version}.
+        {refresh && (
+          <>
+            {" "}City records last refreshed {formatWhen(refresh.finished_at ?? refresh.started_at)}
+            {refresh.status === "ok" ? "." : refresh.status === "running" ? ", running now." : ": that refresh failed, so the figures are from the one before."}
+          </>
+        )}
       </p>
     </div>
   );
@@ -373,13 +456,15 @@ function WorkedExample({
   inside,
   halfWidth,
   bar,
+  alarm,
 }: {
   miss: number;
   within10: number | null;
   bias: number | null;
   inside: number;
   halfWidth: number | null;
-  bar: number;
+  bar: number | null;
+  alarm: number;
 }) {
   const off = EXAMPLE * miss;
   const tilt = bias == null || Math.abs(bias) < 0.005 ? null : bias;
@@ -408,18 +493,22 @@ function WorkedExample({
         <dd>
           {halfWidth != null ? (
             <>
-              At high confidence, the estimate comes with a range of about {usdShort(EXAMPLE * (1 - halfWidth))} to{" "}
+              For an ordinary unit, the estimate comes with a range of about {usdShort(EXAMPLE * (1 - halfWidth))} to{" "}
               {usdShort(EXAMPLE * (1 + halfWidth))}. {inside} in 10 real prices land inside it.
             </>
           ) : (
             <>{inside} in 10 real prices land inside the range shown with each estimate.</>
           )}
         </dd>
-        <dt className="font-[620]">Cheap enough</dt>
-        <dd>
-          To count as cheap, it has to be listed at {usdShort(EXAMPLE * (1 - bar))} or less. Anything closer to $2M
-          could just be the estimate being off.
-        </dd>
+        {bar != null && (
+          <>
+            <dt className="font-[620]">Cheap enough</dt>
+            <dd>
+              If it&apos;s an ordinary unit, it has to be listed at {usdShort(EXAMPLE * (1 - bar))} or less: past estimates
+              were that far too high only 1 time in {alarm}. A penthouse or a very large unit needs a bigger discount.
+            </dd>
+          </>
+        )}
       </dl>
     </Section>
   );

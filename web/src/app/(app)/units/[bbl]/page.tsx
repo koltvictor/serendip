@@ -9,7 +9,18 @@ import { DealPanel } from "@/components/deal";
 import { SignalList, type Signal, type SignalGrade } from "@/components/signals";
 import { SiteLinks, VerdictLabel } from "@/components/listing";
 import { Empty, Facts, Notice, PageHeader, Section, TablePanel } from "@/components/ui";
-import { LISTING_SELECT, type ListingRow, daysListed, gapWords, loadBars, verdict } from "@/lib/listings";
+import {
+  type KindFigures,
+  KIND_LABELS,
+  LISTING_SELECT,
+  type ListingRow,
+  TRAIT_LABELS,
+  daysListed,
+  gapWords,
+  kindFor,
+  loadBars,
+  verdict,
+} from "@/lib/listings";
 import { type Exemption, buildingChecks, unitChecks } from "@/lib/checks";
 import { type UnitDealData, dealFor, loadAssumptions, loadUnitDealData } from "@/lib/deal-data";
 import { CONDITION_NAMES, SCOPE_NAMES } from "@/lib/deals";
@@ -47,6 +58,8 @@ type Estimate = {
   median_comp_age_days: number;
   comps: { sale_id: number | null; weight: number; adjusted_psf: number }[];
   as_of: Date;
+  kind_of_unit: string | null;
+  traits: string[] | null;
 };
 type Comp = { id: string; bbl: string; sale_date: Date; price: string; unit_label: string | null; sqft: number | null; floor: number | null };
 type OwnSale = {
@@ -80,7 +93,8 @@ export default async function UnitPage({
   if (!u) notFound();
   const [estimate, own, flags, coverage, signals, listing, bars, dealData, assumptions] = await Promise.all([
     one<Estimate>(
-      `select method, predicted_price, predicted_psf, low_price, high_price, confidence, n_comps, median_comp_age_days, comps, as_of
+      `select method, predicted_price, predicted_psf, low_price, high_price, confidence, n_comps, median_comp_age_days, comps, as_of,
+              segment->>'kind_of_unit' as kind_of_unit, segment->'traits' as traits
        from predictions where kind = 'live' and subject_kind = 'unit' and subject_id = $1`,
       [bbl],
     ),
@@ -126,7 +140,7 @@ export default async function UnitPage({
   const totalWeight = (estimate?.comps ?? []).reduce((a, c) => a + c.weight, 0);
   const building = titleCase(u.address);
   const inside = Math.round((coverage?.coverage ?? 0.8) * 10);
-  const typicalMiss = estimate?.method === "rough" ? coverage?.rough_miss : coverage?.comps_miss;
+  const figures: KindFigures | undefined = estimate ? bars.kinds[kindFor(estimate)] : undefined;
   const rough = estimate?.method === "rough";
   const ownIds = new Set(own.rows.map((o) => Number(o.id)));
   const ownOnly =
@@ -136,7 +150,7 @@ export default async function UnitPage({
   const details = dealData.get(bbl);
   const onMarket = listing && (listing.status === "active" || listing.status === "in_contract");
   const deal = onMarket && verdict(listing, bars).kind !== "check"
-    ? dealFor(details, listing.ask_price, listing.predicted_price, typicalMiss ?? null, assumptions, listing.sqft)
+    ? dealFor(details, listing.ask_price, listing.predicted_price, figures?.downside ?? null, assumptions, listing.sqft)
     : null;
   const checkRows = [
     ...unitChecks({
@@ -180,7 +194,7 @@ export default async function UnitPage({
 
       <section className="mt-8 rounded-md border border-mortar bg-panel px-5 py-6 sm:px-7">
         {estimate ? (
-          <EstimateBlock e={estimate} inside={inside} typicalMiss={typicalMiss ?? null} ownOnly={ownOnly} />
+          <EstimateBlock e={estimate} inside={inside} figures={figures} ownOnly={ownOnly} />
         ) : (
           <div>
             <p className="text-[16px] font-[560]">No estimate for this unit</p>
@@ -434,7 +448,9 @@ export default async function UnitPage({
   );
 }
 
-function EstimateBlock({ e, inside, typicalMiss, ownOnly }: { e: Estimate; inside: number; typicalMiss: number | null; ownOnly: boolean }) {
+function EstimateBlock({ e, inside, figures, ownOnly }: { e: Estimate; inside: number; figures: KindFigures | undefined; ownOnly: boolean }) {
+  const kind = kindFor(e);
+  const traits = (e.traits ?? []).map((t) => TRAIT_LABELS[t] ?? t);
   const conf = CONFIDENCE[e.confidence];
   const rough = e.method === "rough";
   return (
@@ -458,7 +474,8 @@ function EstimateBlock({ e, inside, typicalMiss, ownOnly }: { e: Estimate; insid
             {ownOnly
               ? "This unit sold far above the rest of the building (its deed confirms the price), so the other units aren't a fair comparison: the estimate is its own sale, moved with the neighborhood's prices since."
               : `${conf?.explain} Based on ${e.n_comps} ${e.n_comps === 1 ? "sale" : "sales"} in the building over the last ${rough ? "ten" : "five"} years.`}
-            {typicalMiss != null && ` Estimates made this way typically miss by ${(typicalMiss * 100).toFixed(1)}%.`}
+            {figures &&
+              ` ${KIND_LABELS[kind] ?? "Estimates like this"}${traits.length ? ` (${traits.join(", ")})` : ""}: past estimates for units like this typically missed by ${(figures.typical * 100).toFixed(1)}%.`}
           </span>
         </p>
       </div>

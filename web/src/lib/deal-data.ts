@@ -100,7 +100,7 @@ export function dealFor(
   d: UnitDealData | undefined,
   ask: number | null,
   estimate: number | null,
-  typicalMiss: number | null,
+  downsideMiss: number | null, // how far too high our estimate is 1 time in 10, for units like this
   a: Assumptions,
   listingSqft?: number | null,
 ): Deal | null {
@@ -111,7 +111,7 @@ export function dealFor(
     sqft: d.sqft ?? d.stated?.sqft?.value ?? listingSqft ?? null,
     taxableValue: d.taxableValue,
     dofMarketValue: d.dofMarketValue,
-    typicalMiss,
+    typicalMiss: downsideMiss,
     capPsf: d.capPsf,
     stated: {
       commonCharges: d.stated?.commonCharges?.value ?? null,
@@ -121,13 +121,4 @@ export function dealFor(
     ours: d.ours ?? undefined,
   };
   return dealMath(input, a);
-}
-
-/** The latest accuracy test's typical miss for each kind of estimate. */
-export async function loadTypicalMiss(): Promise<{ comps: number | null; rough: number | null }> {
-  const { rows } = await query<{ comps: number | null; rough: number | null }>(
-    `select (summary->'resale'->>'median_error')::float as comps, (summary->'rough'->>'median_error')::float as rough
-     from accuracy_runs order by id desc limit 1`,
-  );
-  return rows[0] ?? { comps: null, rough: null };
 }

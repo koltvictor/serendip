@@ -32,15 +32,25 @@ def test_drops_a_wild_comparable():
     assert all(c["sale_id"] != 50 for c in p["comps"])
 
 
-def test_range_widths_cover_eighty_percent_per_level():
-    from serendip.valuation.run import range_widths
+def test_calibration_per_kind_of_unit():
+    from serendip.valuation.run import _below, calibrate, kind_of, traits
 
-    rows = [{"error": e / 100, "confidence": "high"} for e in range(-20, 21)]  # misses up to 20%
-    rows += [{"error": 0.05, "confidence": "low"}] * 5  # too few to calibrate on their own
-    w = range_widths(rows)
-    inside = sum(abs(math.log1p(r["error"])) <= w["high"] for r in rows if r["confidence"] == "high")
-    assert inside / 41 >= 0.8
-    assert w["low"] > 0 and w["medium"] == w["low"]  # both fall back to the overall width
+    # 100 ordinary estimates missing by up to 10%, 100 hard ones by up to 30%, 5 rough ones (too few).
+    rows = [{"error": e / 1000, "method": "comps", "kind_of_unit": "standard"} for e in range(-100, 100, 2)]
+    rows += [{"error": e / 1000, "method": "comps", "kind_of_unit": "two_hard"} for e in range(-300, 300, 6)]
+    rows += [{"error": 0.05, "method": "rough", "kind_of_unit": "rough"}] * 5
+    k = calibrate(rows, alarm_rate=0.05)
+    for kind in ("standard", "two_hard"):
+        pool = [r for r in rows if r["kind_of_unit"] == kind]
+        inside = sum(abs(math.log1p(r["error"])) <= k[kind]["range"] for r in pool) / len(pool)
+        alarms = sum(_below(r["error"]) >= k[kind]["bar"] for r in pool) / len(pool)
+        assert inside >= 0.8 and alarms <= 0.06
+    assert k["two_hard"]["bar"] > 2 * k["standard"]["bar"]  # harder units need a much bigger discount
+    assert k["two_hard"]["downside"] < k["two_hard"]["bar"]  # 1 in 10 is a smaller miss than 1 in 20
+    assert "rough" not in k  # five rough resales, and no other rough ones to borrow from
+    assert kind_of("comps", "high", traits("comps", 25, True, 3000, "TriBeCa")) == "two_hard"
+    assert kind_of("comps", "high", traits("comps", 25, False, 1200, "SoHo")) == "standard"
+    assert kind_of("rough", "rough_few", []) == "rough_few"
 
 
 def _neighborhood(n=200, building_id=2):

@@ -21,6 +21,10 @@ from .engine import MODEL_VERSION, Params, Sale, Target, Valuer
 
 log = logging.getLogger("serendip.valuation")
 BACKTEST_FROM = date(2023, 1, 1)
+# The final exam: resales from this date on are graded on their own and never used to choose how estimates
+# are made. A change to the engine is kept only if it holds up here too, not just on the earlier sales.
+# (Choices made before December 2026 were tested on these sales too; every sale added since is unseen.)
+EXAM_FROM = date(2026, 4, 1)
 # The range shown with each estimate is set so this share of past resales landed inside it.
 RANGE_COVERAGE = 0.8
 # A sale someone flagged as not a market sale, or with wrong details, stops counting until the flag is removed.
@@ -35,10 +39,12 @@ def load_sales(conn) -> list[Sale]:
     rows = conn.execute(
         """
         select s.id, s.bbl, u.building_id, b.neighborhood, s.sale_date, s.known_date, s.price::float as price,
-               u.sqft::float as sqft, u.floor, u.line, u.market_value::float as market_value, s.flags, b.year_built
+               u.sqft::float as sqft, u.floor, u.line, u.market_value::float as market_value, s.flags, b.year_built,
+               (u.unit_label ~* '^\\s*(PH|PENTHOUSE)' or (u.floor is not null and u.floor >= top.floor)) as top
         from sales s
         join units u on u.bbl = s.bbl
         join buildings b on b.id = u.building_id
+        left join (select building_id, max(floor) as floor from units group by building_id) top on top.building_id = u.building_id
         where not s.excluded and s.price > 0 and u.sqft > 0
           and not exists (select 1 from flags f where f.subject_kind = 'sale' and f.subject_id = s.id::text
                           and f.closed_at is null and f.reason = any(%s))
@@ -79,22 +85,79 @@ def _quantile(values: list[float], q: float) -> float | None:
     return values[min(len(values) - 1, int(q * len(values)))] if values else None
 
 
-LEVELS = {"comps": ("high", "medium", "low"), "rough": ("rough", "rough_few")}
+# --- kinds of unit -------------------------------------------------------------------------------
+# Estimates miss by very different amounts for different units, so ranges and the cheap bar are set per
+# kind of unit, from how past estimates of that kind did. Same-building estimates are sorted by how many
+# of these traits a unit has; each one made past estimates miss by more (December 2026 test).
+HARD_NEIGHBORHOODS = ("Greenwich Village & NoHo", "West Village")
+KINDS = ("standard", "one_hard", "two_hard", "rough", "rough_few")
+MIN_KIND_N = 60  # fewer past resales than this: the kind borrows its method's figures
+DOWNSIDE_SHARE = 0.10  # the deal's downside case: our estimate as far too high as 1 time in 10
+TAIL = [round(0.80 + 0.005 * i, 3) for i in range(40)]  # where "how often we were this far too high" is read
 
 
-def range_widths(resale: list[dict]) -> dict[str, float]:
-    """Half-width of the range, in log terms, per confidence level: RANGE_COVERAGE of past resales fell inside.
-    A level with too few resales to calibrate on its own borrows its method's overall width."""
-    miss = lambda rows: [abs(math.log1p(r["error"])) for r in rows]  # noqa: E731
-    up = lambda x: math.ceil(x * 10_000) / 10_000  # round up, so the share inside never drops below the target  # noqa: E731
-    widths = {}
-    for method, levels in LEVELS.items():
-        pool = [r for r in resale if r.get("method", "comps") == method]
-        overall = _quantile(miss(pool), RANGE_COVERAGE) or _quantile(miss(resale), RANGE_COVERAGE) or 0.15
-        for level in levels:
-            rows = [r for r in pool if r["confidence"] == level]
-            widths[level] = up(_quantile(miss(rows), RANGE_COVERAGE)) if len(rows) >= 30 else up(overall)
-    return widths
+def traits(method: str, n_comps: int, top: bool, sqft: float, neighborhood: str) -> list[str]:
+    if method == "rough":
+        return []
+    out = []
+    if top:
+        out.append("top_floor")
+    if sqft >= 2600:
+        out.append("large")
+    if n_comps < 10:
+        out.append("few_sales")
+    if neighborhood in HARD_NEIGHBORHOODS:
+        out.append("villages")
+    return out
+
+
+def kind_of(method: str, confidence: str, found: list[str]) -> str:
+    if method == "rough":
+        return confidence  # "rough" or "rough_few"
+    return ("standard", "one_hard", "two_hard")[min(len(found), 2)]
+
+
+def _below(error: float) -> float:
+    """How far the real price sat below the estimate: 1 - price / estimate (negative when it sold above)."""
+    return error / (1 + error)
+
+
+def calibrate(rows: list[dict], alarm_rate: float) -> dict:
+    """Per kind: the range that held RANGE_COVERAGE of past resales, the typical miss, how far below its
+    estimate a resale landed only `alarm_rate` of the time (the cheap bar), the same at 1 in 10 (the
+    deal's downside), and the tail used to say how often an estimate was a given amount too high."""
+    up = lambda x: math.ceil(x * 10_000) / 10_000  # noqa: E731
+    def stats(pool: list[dict]) -> dict:
+        logs = [abs(math.log1p(r["error"])) for r in pool]
+        below = [_below(r["error"]) for r in pool]
+        return {"n": len(pool), "typical": round(_quantile([abs(r["error"]) for r in pool], 0.5), 4),
+                "range": up(_quantile(logs, RANGE_COVERAGE)), "bar": round(_quantile(below, 1 - alarm_rate), 4),
+                "downside": round(_quantile(below, 1 - DOWNSIDE_SHARE), 4),
+                "tail": [round(_quantile(below, q), 4) for q in TAIL]}
+    out = {}
+    for kind in KINDS:
+        pool = [r for r in rows if r["kind_of_unit"] == kind]
+        if len(pool) >= MIN_KIND_N:
+            out[kind] = stats(pool)
+            continue
+        method = [r for r in rows if r["method"] == ("rough" if kind.startswith("rough") else "comps")]
+        if len(method) >= MIN_KIND_N:
+            out[kind] = {**stats(method), "n": len(pool), "borrowed": True}
+    return out
+
+
+def calibration_check(tuning: list[dict], exam: list[dict], alarm_rate: float) -> dict:
+    """Calibrate on the earlier sales only, then see how the final exam's resales fared against it."""
+    kinds = calibrate(tuning, alarm_rate)
+    def grade(pool):
+        pool = [r for r in pool if r["kind_of_unit"] in kinds]
+        if not pool:
+            return {"n": 0}
+        k = lambda r: kinds[r["kind_of_unit"]]  # noqa: E731
+        return {"n": len(pool),
+                "inside": round(sum(abs(math.log1p(r["error"])) <= k(r)["range"] for r in pool) / len(pool), 3),
+                "false_cheap": round(sum(_below(r["error"]) >= k(r)["bar"] for r in pool) / len(pool), 3)}
+    return {"overall": grade(exam), "by_kind": {kind: grade([r for r in exam if r["kind_of_unit"] == kind]) for kind in kinds}}
 
 
 def grade_signals(conn, sales: list[Sale], graded: list[tuple]) -> dict:
@@ -115,7 +178,7 @@ def grade_signals(conn, sales: list[Sale], graded: list[tuple]) -> dict:
     return summary
 
 
-def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float) -> dict:
+def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float, alarm_rate: float = 0.05) -> dict:
     valuer = Valuer(sales, params)
     floor_coef, size_coef, n_fit = valuer.fit(BACKTEST_FROM)
     run_id = conn.execute(
@@ -132,7 +195,8 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
             continue
         kind = "developer" if s.developer else "resale"
         as_of = s.sale_date - timedelta(days=lag_days)
-        t = Target(s.bbl, s.building_id, s.neighborhood, s.sqft, s.floor, s.line, s.market_value, before=s.sale_date)
+        t = Target(s.bbl, s.building_id, s.neighborhood, s.sqft, s.floor, s.line, s.market_value, before=s.sale_date,
+                   top=bool(s.top))
         p = valuer.estimate(t, as_of)
         if p is None:
             unscored[kind] += 1
@@ -140,19 +204,22 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
         if p["method"] == "rough":
             unscored_comps[kind] += 1
         error = p["predicted_price"] / s.price - 1
+        found = traits(p["method"], p["n_comps"], bool(s.top), s.sqft, s.neighborhood)
         segment = {"kind": kind, "method": p["method"], "neighborhood": s.neighborhood, "era": _era(s.year_built),
-                   "confidence": p["confidence"], "comp_age": _age_bucket(p["median_comp_age_days"])}
-        scored.append({"error": error, **segment})
+                   "confidence": p["confidence"], "comp_age": _age_bucket(p["median_comp_age_days"]),
+                   "kind_of_unit": kind_of(p["method"], p["confidence"], found), "traits": found}
+        scored.append({"error": error, "exam": s.sale_date >= EXAM_FROM, **segment})
         rows.append((s, as_of, p, error, segment))
         if kind == "resale":
             graded.append((s, as_of, error))
 
     all_resale = [r for r in scored if r["kind"] == "resale"]
-    widths = range_widths(all_resale)
+    kinds = calibrate(all_resale, alarm_rate)
+    width = lambda seg: kinds.get(seg["kind_of_unit"], {}).get("range", 0.15)  # noqa: E731
     rows = [
         (run_id, s.bbl, p["method"], s.id, as_of, p["predicted_price"], p["predicted_psf"],
-         round(p["predicted_price"] * math.exp(-widths[p["confidence"]])),
-         round(p["predicted_price"] * math.exp(widths[p["confidence"]])),
+         round(p["predicted_price"] * math.exp(-width(segment))),
+         round(p["predicted_price"] * math.exp(width(segment))),
          p["n_comps"], p["median_comp_age_days"], p["dispersion"], p["confidence"],
          Jsonb(p["comps"]), s.price, round(error, 4), Jsonb(segment))
         for s, as_of, p, error, segment in rows
@@ -180,6 +247,10 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
         "resale": summarise(resale),
         "developer": summarise([r for r in scored if r["kind"] == "developer" and r["method"] == "comps"]),
         "rough": summarise(rough),
+        "tuning": summarise([r for r in resale if not r["exam"]]),
+        "exam": summarise([r for r in resale if r["exam"]]),
+        "exam_rough": summarise([r for r in rough if r["exam"]]),
+        "exam_from": EXAM_FROM.isoformat(),
         "rough_by_neighborhood": by("neighborhood", rough),
         "rough_by_confidence": by("confidence", rough),
         "coverage": {k: round((total[k] - unscored[k] - unscored_comps[k]) / total[k], 3) if total[k] else None
@@ -189,7 +260,11 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
         "by_era": by("era", resale),
         "by_confidence": by("confidence", resale),
         "by_comp_age": by("comp_age", resale),
-        "range": {"coverage": RANGE_COVERAGE, "half_width": widths},
+        "range": {"coverage": RANGE_COVERAGE, "half_width": {k: v["range"] for k, v in kinds.items()}},
+        "kinds": kinds,
+        "alarm_rate": alarm_rate,
+        "calibration_check": calibration_check([r for r in all_resale if not r["exam"]],
+                                               [r for r in all_resale if r["exam"]], alarm_rate),
         "signals": grade_signals(conn, sales, graded),
         "gate": gate,
         "lag_days": lag_days,
@@ -200,19 +275,21 @@ def backtest(conn, sales: list[Sale], params: Params, lag_days: int, gate: float
     conn.execute("delete from predictions where kind = 'backtest' and run_id <> %s", (run_id,))
     conn.commit()
     return {"run_id": run_id, "resale": summary["resale"], "rough": summary["rough"], "coverage": summary["coverage"],
-            "coverage_with_rough": summary["coverage_with_rough"], "gate_pass": gate_pass,
-            "range_half_width": widths}
+            "coverage_with_rough": summary["coverage_with_rough"], "gate_pass": gate_pass, "kinds": kinds,
+            "calibration_check": summary["calibration_check"]["overall"]}
 
 
-def value_today(conn, sales: list[Sale], params: Params, widths: dict[str, float]) -> dict:
+def value_today(conn, sales: list[Sale], params: Params, kinds: dict) -> dict:
     today = date.today()
     valuer = Valuer(sales, params)
     valuer.fit(today)
     units = conn.execute(
         """
         select u.bbl, u.building_id, b.neighborhood, u.sqft::float as sqft, u.floor, u.line,
-               u.market_value::float as market_value
+               u.market_value::float as market_value,
+               coalesce(u.unit_label ~* '^\\s*(PH|PENTHOUSE)' or u.floor >= top.floor, false) as top
         from units u join buildings b on b.id = u.building_id
+        left join (select building_id, max(floor) as floor from units group by building_id) top on top.building_id = u.building_id
         where u.sqft > 0
         """
     ).fetchall()
@@ -220,17 +297,19 @@ def value_today(conn, sales: list[Sale], params: Params, widths: dict[str, float
     for u in units:
         p = valuer.estimate(Target(**u), today)
         if p:
-            w = widths[p["confidence"]]
+            found = traits(p["method"], p["n_comps"], u["top"], u["sqft"], u["neighborhood"])
+            kind = kind_of(p["method"], p["confidence"], found)
+            w = kinds.get(kind, {}).get("range", 0.15)
             rows.append((MODEL_VERSION, u["bbl"], p["method"], today, p["predicted_price"], p["predicted_psf"],
                          round(p["predicted_price"] * math.exp(-w)), round(p["predicted_price"] * math.exp(w)),
                          p["n_comps"], p["median_comp_age_days"], p["dispersion"],
-                         p["confidence"], Jsonb(p["comps"])))
+                         p["confidence"], Jsonb(p["comps"]), Jsonb({"kind_of_unit": kind, "traits": found})))
     conn.execute("delete from predictions where kind = 'live'")
     conn.cursor().executemany(
         """
         insert into predictions (kind, model_version, subject_kind, subject_id, method, as_of, predicted_price,
-          predicted_psf, low_price, high_price, n_comps, median_comp_age_days, dispersion, confidence, comps)
-        values ('live', %s, 'unit', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+          predicted_psf, low_price, high_price, n_comps, median_comp_age_days, dispersion, confidence, comps, segment)
+        values ('live', %s, 'unit', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         rows,
     )
@@ -251,6 +330,6 @@ def run(database_url: str) -> dict:
         )
         sales = load_sales(conn)
         result = backtest(conn, sales, params, int(settings.get("backtest_lag_days", 120)),
-                          float(settings.get("gate_median_error", 0.07)))
-        result["today"] = value_today(conn, sales, params, result["range_half_width"])
+                          float(settings.get("gate_median_error", 0.07)), float(settings.get("list_a_alarm_rate", 0.05)))
+        result["today"] = value_today(conn, sales, params, result["kinds"])
     return result

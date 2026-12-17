@@ -11,7 +11,12 @@ def test_floor_and_line():
     assert floor_and_line("S11C") == (11, "C")
     assert floor_and_line("525") == (5, "25")
     assert floor_and_line("1204") == (12, "04")
-    assert floor_and_line("PH29B") == (None, None)
+    assert floor_and_line("PH29B") == (29, "B")
+    assert floor_and_line("PH53G") == (53, "G")
+    assert floor_and_line("PH3") == (None, None)  # one digit: the penthouse's number, not its floor
+    assert floor_and_line("PH-A") == (None, None)
+    assert floor_and_line("5-E") == (5, "E")
+    assert floor_and_line("36M/N") == (36, "M")
     assert floor_and_line("TH1") == (None, None)
     assert floor_and_line("M1") == (None, None)
     assert floor_and_line(None) == (None, None)
@@ -154,3 +159,13 @@ def test_rows_without_an_area_code_are_placed_by_block():
     kept, blocks = in_scope_blocks(rows)
     assert [r["lot"] for r in kept] == ["1304", "1305"]
     assert blocks == {140: "TRIBECA"}
+
+
+def test_penthouses_without_a_floor_go_on_the_top_floor():
+    from serendip.city.parse import is_penthouse, top_floors
+    labels = {"a": "10A", "b": "11B", "ph": "PH-A", "phb": "PHB", "ph29": "PH29B", "th": "TH1"}
+    floors = {"a": 10, "b": 11, "ph": None, "phb": None, "ph29": 29, "th": None}
+    assert top_floors(labels, floors, 12) == {"ph": 29, "phb": 29}  # the highest known floor beats the count
+    assert top_floors(labels, {**floors, "ph29": None}, 12) == {"ph": 12, "phb": 12, "ph29": 12}
+    assert top_floors({"ph": "PH"}, {"ph": None}, None) == {}  # nothing to place it by
+    assert is_penthouse("Penthouse") and is_penthouse("PH 2") and not is_penthouse("TH1") and not is_penthouse("4A")

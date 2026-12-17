@@ -47,7 +47,7 @@ export const GLOSSARY = {
   against_estimate:
     "How far the asking price sits below or above our estimate for the unit, as a share of the estimate. A $2M estimate with a $1.8M ask is 10% below.",
   verdict:
-    "Cheap: far enough below the estimate that past estimates for units like it were that far too high fewer than 1 time in 20 (the bar on the Accuracy page). Close: within a fifth of that bar. Within our error: below the estimate, but by an amount our own error often explains, so it says nothing either way.",
+    "Cheap: far enough below the estimate that past estimates for units like it were that far too high fewer than 1 time in 20 (the bar on the Accuracy page). Close: within a fifth of that bar. Too close to call: below the estimate, but by an amount our own error often explains, so it could be underpriced or our estimate could be high.",
   no_estimate_building:
     "The city's tax records don't list this building's apartments as condo units yet. Usually it's a new development or conversion still selling its first units, or a co-op. With no past sales there is nothing to compare against.",
   no_estimate:

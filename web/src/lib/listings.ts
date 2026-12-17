@@ -165,7 +165,7 @@ export function verdict(l: ListingRow, bars: Bars): Verdict {
   if (gap >= 0) {
     return {
       kind: "not_cheap",
-      label: "Within our error",
+      label: "Too close to call",
       detail: `${pct(gap)} below the estimate.${past("Past estimates for units like this were that far too high")}${often ? ", so this could be our error." : " That's within the estimate's normal error."}`,
       gap,
       bar,

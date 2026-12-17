@@ -126,7 +126,9 @@ export function verdict(l: ListingRow, bars: Bars): Verdict {
   const gap = (l.predicted_price - l.ask_price) / l.predicted_price;
   const figures = bars.kinds[kindFor(l)];
   const bar = figures?.bar ?? null;
-  const often = gap > 0 ? oneIn(howOften(figures, gap), gap, figures) : null;
+  const often = gap > 0 && figures ? oneIn(howOften(figures, gap), gap, figures) : null;
+  // Before the first accuracy test with kinds of unit has run, there's nothing to say how often.
+  const past = (lead: string) => (often ? ` ${lead} ${often} times` : "");
   const ratio = l.ask_price / l.predicted_price;
   if (ratio > 1 + CHECK_GAP || ratio < 1 - CHECK_GAP) {
     return {
@@ -142,7 +144,7 @@ export function verdict(l: ListingRow, bars: Bars): Verdict {
     return {
       kind: "cheap",
       label: "Cheap",
-      detail: `${pct(gap)} below the estimate. For units like this, past estimates were that far too high ${often} times, so it's unlikely to be our error alone. The bar is ${pct(bar)}.`,
+      detail: `${pct(gap)} below the estimate.${past("For units like this, past estimates were that far too high")}${often ? ", so it's unlikely to be our error alone." : ""} The bar is ${pct(bar)}.`,
       gap,
       bar,
     };
@@ -151,7 +153,7 @@ export function verdict(l: ListingRow, bars: Bars): Verdict {
     return {
       kind: "close",
       label: "Close",
-      detail: `${pct(gap)} below the estimate, just short of the ${pct(bar)} bar. Past estimates for units like this were that far too high ${often} times.`,
+      detail: `${pct(gap)} below the estimate, just short of the ${pct(bar)} bar.${past("Past estimates for units like this were that far too high")}${often ? "." : ""}`,
       gap,
       bar,
     };
@@ -160,7 +162,7 @@ export function verdict(l: ListingRow, bars: Bars): Verdict {
     return {
       kind: "not_cheap",
       label: "Not cheap",
-      detail: `${pct(gap)} below the estimate. Past estimates for units like this were that far too high ${often} times, so this could be our error.`,
+      detail: `${pct(gap)} below the estimate.${past("Past estimates for units like this were that far too high")}${often ? ", so this could be our error." : " That's within the estimate's normal error."}`,
       gap,
       bar,
     };

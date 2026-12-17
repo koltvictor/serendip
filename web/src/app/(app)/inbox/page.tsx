@@ -14,24 +14,27 @@ type Row = {
   subject: string | null;
   received_at: Date;
   parse_status: string;
-  reader: { why?: string; listings?: number } | null;
+  reader: { why?: string; listings?: number; ai?: string } | null;
 };
 
 /** Other emails stay on this page this long. The originals stay in the archive regardless: the reader
  * goes back to a site's older mail when it learns that site. */
 const OTHER_DAYS = 30;
+/** The AI reader reads mail from no listing site once the server has an Anthropic API key (worker: listings/ai_read.py). */
+const AI_ON = Boolean(process.env.ANTHROPIC_API_KEY);
 
 /** What the listing reader made of an email, in a few words. */
 function readAs(row: Row): { text: string; strong?: boolean; warn?: boolean } {
   if (row.parse_status === "duplicate") return { text: "Duplicate" };
   if (row.parse_status === "archived") return { text: "Not read yet" };
   const why = row.reader?.why;
+  const ai = Boolean(row.reader?.ai);
   if (why === "listings") {
     const n = row.reader?.listings ?? 0;
-    return { text: `${n} ${n === 1 ? "listing" : "listings"}`, strong: true };
+    return { text: `${n} ${n === 1 ? "listing" : "listings"}${ai ? ", read by AI" : ""}`, strong: true };
   }
-  if (why === "sender") return { text: "Not sent by a listing site" };
-  if (why === "not_alert") return { text: "Not a listing" };
+  if (why === "sender") return { text: AI_ON ? "Waiting for the AI reader" : "Not sent by a listing site" };
+  if (why === "not_alert") return { text: ai ? "No sale listings in our neighborhoods (read by AI)" : "Not a listing" };
   return { text: "Couldn't read", warn: true };
 }
 
@@ -67,7 +70,10 @@ export default async function InboxPage() {
       <div className="mt-7">
         {main.rows.length === 0 ? (
           <Empty title="No listing alerts yet">
-            Point a saved search at in@serendip.gallery. Forwarded alerts are kept but not read, so have the site send them directly.
+            Point a saved search at in@serendip.gallery.{" "}
+            {AI_ON
+              ? "Anything else sent or forwarded to it is read by AI for apartments for sale in our neighborhoods, PDFs included."
+              : "Forwarded emails are kept but not read until the AI reader is turned on."}
           </Empty>
         ) : (
           <MailTable rows={main.rows} />

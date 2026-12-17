@@ -8,15 +8,16 @@ every listing is matched to a building and unit in the city records.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from psycopg.types.json import Jsonb
 
 from ..city.parse import address_key
-from ..db import connect
-from . import outcomes
+from ..db import connect, get_state, set_state
+from . import ai_read, outcomes
 from .read import READER_VERSION, SITES, read_alert, unit_key
 
 log = logging.getLogger("serendip.listings")
@@ -43,7 +44,9 @@ def listing_key(street: str, unit: str | None) -> str:
 
 
 def run(database_url: str, storage, reread_failed: bool = False) -> dict:
-    counts = {"read": 0, "listings": 0, "ignored": 0, "unreadable": 0, "errors": 0}
+    counts = {"read": 0, "listings": 0, "ignored": 0, "unreadable": 0, "errors": 0, "ai_read": 0}
+    ai_on = ai_read.available()
+    ai_left = 0
     statuses = ["archived", "failed"] if reread_failed else ["archived"]
     domains = "|".join(re.escape(d) for d in SITES)
     touched: set[str] = set()
@@ -60,13 +63,31 @@ def run(database_url: str, storage, reread_failed: bool = False) -> dict:
                        or (parse_status = 'ignored' and meta #>> '{{reader,why}}' = 'sender'
                            and split_part(sender, '@', 2) ~ '({domains})$')
                        or (parse_status in ('parsed', 'failed') and meta #>> '{{reader,why}}' in ('listings', 'unreadable')
-                           and coalesce(meta #>> '{{reader,version}}', '1') <> %s))
+                           and coalesce(meta #>> '{{reader,version}}', '1') <> %s)
+                       -- mail from no listing site: read once by the AI reader when it's on
+                       or (%s and parse_status = 'ignored' and meta #>> '{{reader,why}}' = 'sender'
+                           and coalesce(meta #>> '{{reader,ai}}', '') <> %s))
                 order by received_at""",
-            (statuses, READER_VERSION),
+            (statuses, READER_VERSION, ai_on, ai_read.AI_READER_VERSION),
         ).fetchall()
+        if ai_on:
+            ai_left = _ai_budget(conn)
         for doc in docs:
+            ai_tried = False
             try:
-                reading = read_alert(storage.get(doc["storage_key"]))
+                raw = storage.get(doc["storage_key"])
+                reading = read_alert(raw)
+                if reading.why == "sender" and ai_on and ai_left > 0:
+                    ai_tried = True
+                    try:
+                        reading = ai_read.read(raw)
+                        counts["ai_read"] += 1
+                        ai_left -= 1
+                        _spend_ai(conn)
+                    except Exception as exc:  # the API is down or the key is wrong: try again next run
+                        log.warning("AI reader failed on document %s: %s", doc["id"], type(exc).__name__)
+                        counts["ai_errors"] = counts.get("ai_errors", 0) + 1
+                        ai_left, ai_tried = 0, False
             except Exception as exc:  # a broken email never stops the rest
                 log.exception("Couldn't read document %s", doc["id"])
                 if doc["parse_status"] == "parsed":
@@ -90,6 +111,7 @@ def run(database_url: str, storage, reread_failed: bool = False) -> dict:
             _mark(conn, doc["id"], status, {
                 "why": reading.why, "note": reading.note, "site": reading.source,
                 "listings": len(reading.observations),
+                **({"ai": ai_read.AI_READER_VERSION} if ai_tried else {}),
             })
             counts["read"] += 1
             counts["listings"] += len(reading.observations)
@@ -107,6 +129,21 @@ def run(database_url: str, storage, reread_failed: bool = False) -> dict:
         counts.update(outcomes.apply(conn))
         conn.commit()
     return counts
+
+
+AI_PER_RUN = 25
+
+
+def _ai_budget(conn) -> int:
+    """How many more emails the AI reader may read in this run: AI_READS_PER_DAY a day, AI_PER_RUN a run."""
+    per_day = int(os.environ.get("AI_READS_PER_DAY", "100"))
+    used = get_state(conn, f"ai_reads:{date.today().isoformat()}", 0) or 0
+    return max(0, min(AI_PER_RUN, per_day - int(used)))
+
+
+def _spend_ai(conn) -> None:
+    key = f"ai_reads:{date.today().isoformat()}"
+    set_state(conn, key, int(get_state(conn, key, 0) or 0) + 1)
 
 
 def _mark(conn, doc_id: int, status: str, reader: dict) -> None:

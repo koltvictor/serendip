@@ -186,6 +186,7 @@ export const SITE_NAMES: Record<string, string> = {
   cityrealty: "CityRealty",
   citysnap: "Citysnap",
   streeteasy: "StreetEasy",
+  forward: "Forwarded email",
 };
 
 export function inPriceRange(l: ListingRow, bars: Bars) {

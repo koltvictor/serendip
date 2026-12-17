@@ -186,3 +186,12 @@ def test_streeteasy_account_mail_is_not_a_listing():
     raw = (b"From: StreetEasy <noreply@email.streeteasy.com>\r\nTo: in@serendip.gallery\r\nSubject: Welcome\r\n"
            b"Content-Type: text/html; charset=utf-8\r\n\r\n<html><body><p>Welcome to StreetEasy</p></body></html>")
     assert read_alert(raw).why == "not_alert"
+
+
+def test_long_and_penthouse_units_split_from_the_street():
+    from serendip.listings.read import clean_unit, split_address
+    assert split_address("111 Murray St. ##49E") == ("111 Murray St.", "49E")
+    assert split_address("100 Barclay Street #PENTHOUSE-NO") == ("100 Barclay Street", "PENTHOUSE-NO")
+    assert split_address("100 Barclay Street PENTHOUSE-NO") == ("100 Barclay Street", "PENTHOUSE-NO")
+    assert split_address("1 Penthouse Lane") == ("1 Penthouse Lane", None)
+    assert [clean_unit(u) for u in ("#49E", "Unit 5A", "Apt. 3", "PH-B", "#", None)] == ["49E", "5A", "3", "PH-B", None, None]

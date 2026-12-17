@@ -110,17 +110,21 @@ export function verdict(l: ListingRow, bars: Bars): Verdict {
         ? "The alert didn't show a price."
         : l.match === "none"
           ? "This building isn't in our records as a condo: usually a new development or conversion, a co-op, or outside the five neighborhoods."
-          : l.match === "building"
-            ? "The building is in our records, but this unit number isn't."
-            : "Not enough sales in the building to estimate this unit.";
+          : l.match === "building" && !l.unit_label
+            ? "The listing doesn't give a unit number, so there's no unit to estimate."
+            : l.match === "building"
+              ? "The building is in our records, but this unit number isn't."
+              : "Not enough sales in the building to estimate this unit.";
     const short =
       l.ask_price == null
         ? "No price in the alert"
         : l.match === "none"
           ? "Not a condo in city records yet"
-          : l.match === "building"
-            ? "Unit number not in city records"
-            : "Too few sales to estimate";
+          : l.match === "building" && !l.unit_label
+            ? "No unit number in the listing"
+            : l.match === "building"
+              ? "Unit number not in city records"
+              : "Too few sales to estimate";
     return { kind: "none", label: "No estimate", detail, short, gap: null, bar: null };
   }
   const gap = (l.predicted_price - l.ask_price) / l.predicted_price;

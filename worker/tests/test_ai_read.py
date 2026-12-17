@@ -136,3 +136,10 @@ def test_api_errors_say_what_went_wrong(monkeypatch):
     monkeypatch.setattr(ai_read.urllib.request, "urlopen", bad_header)
     with pytest.raises(ai_read.Unavailable, match="character"):
         ai_read._post({})
+
+
+def test_the_ai_readers_unit_isnt_glued_onto_the_street(monkeypatch):
+    item = {**REPLY["listings"][0], "address": "111 Murray St.", "unit": "#49E"}
+    monkeypatch.setattr(ai_read, "_post", lambda body: _reply({"listings": [item], "rentals": 0}))
+    o = ai_read.read(_forward()).observations[0]
+    assert (o.street, o.unit) == ("111 Murray St.", "49E")

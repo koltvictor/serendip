@@ -18,7 +18,7 @@ from psycopg.types.json import Jsonb
 from ..city.parse import address_key
 from ..db import connect, get_state, set_state
 from . import ai_read, outcomes
-from .read import READER_VERSION, SITES, Reading, read_alert, unit_key
+from .read import READER_VERSION, SITES, Reading, clean_unit, read_alert, split_address, unit_key
 
 log = logging.getLogger("serendip.listings")
 RECORDED_BY = f"listing-reader-v{READER_VERSION}"
@@ -130,6 +130,7 @@ def run(database_url: str, storage, reread_failed: bool = False) -> dict:
             counts["unreadable"] += status == "failed"
             conn.commit()
 
+        touched |= repair_keys(conn)
         for key in touched:
             refresh(conn, key)
         counts["matched"] = match_all(conn)
@@ -137,6 +138,7 @@ def run(database_url: str, storage, reread_failed: bool = False) -> dict:
         # its building as a condo (a site's label can be wrong). What the alerts said stays as facts.
         counts["co_ops_dropped"] = conn.execute(
             "delete from listings where home_type = 'co-op' and match = 'none'").rowcount
+        counts["elsewhere_dropped"] = drop_elsewhere(conn)
         counts.update(outcomes.apply(conn))
         conn.commit()
     return counts
@@ -249,6 +251,76 @@ def with_struck_prices(history: list[dict], struck: list[tuple], listed_at: date
     return collapsed
 
 
+KEY_VERSION = "2"  # 2: "##49E", "#PENTHOUSE-NO" and a bare "PENTHOUSE-NO" split from the street
+
+
+def repair_keys(conn) -> set[str]:
+    """Once per KEY_VERSION: re-split the street and unit of every listing fact with today's rules. A fact
+    filed under a wrong key ("111 Murray St. ##49E") is copied to the right one (facts are append-only: the
+    original stays, marked by the copy's repaired_from), and the listing under the wrong key goes.
+    The email's own words (the label) are unchanged; only our reading of the address is. Returns keys to rebuild."""
+    if get_state(conn, "listing_keys") == KEY_VERSION:
+        return set()
+    rows = conn.execute("""select id, subject_id, value, document_id, effective_at from facts
+                           where subject_kind = 'listing' and field = 'observed'""").fetchall()
+    copied = {int(r["value"]["repaired_from"]) for r in rows if r["value"].get("repaired_from")}
+    touched: set[str] = set()
+    moved: dict[str, bool] = {}  # old key -> every one of its facts moved
+    for f in rows:
+        o = f["value"]
+        street, unit_in_street = split_address(o.get("street") or "")
+        unit = clean_unit(o.get("unit")) or unit_in_street
+        key = listing_key(street, unit)
+        if key == f["subject_id"] or o.get("repaired_from"):
+            moved[f["subject_id"]] = False
+            continue
+        moved.setdefault(f["subject_id"], True)
+        if f["id"] not in copied:
+            conn.execute(
+                """insert into facts (subject_kind, subject_id, field, value, document_id, effective_at, recorded_by)
+                   values ('listing', %s, 'observed', %s, %s, %s, %s)""",
+                (key, Jsonb({**o, "street": street, "unit": unit, "repaired_from": f["id"]}), f["document_id"],
+                 f["effective_at"], f"{RECORDED_BY} (address re-read)"))
+        touched.add(key)
+    for old, all_moved in moved.items():
+        if all_moved:
+            conn.execute("delete from listings where key = %s", (old,))
+    set_state(conn, "listing_keys", KEY_VERSION)
+    return touched
+
+
+_BUILDING_NAME = re.compile(r"(LOFTS?|CONDOMINIUMS?|CONDOS?|RESIDENCES?|THERESIDENCES)$")
+_STREET_TYPE = re.compile(r"(ST|AVENUE|AVE|PLACE|PL|SLIP|ALLEY|PLAZA|SQ|ROW|LN|WAY|BLVD|DR|TER)$")
+
+
+def _street_name(key: str) -> str:
+    """ "111MURRAYST" -> "MURRAYST"; "18-20PINEST" -> "PINEST"."""
+    return re.sub(r"^[\d-]+", "", key)
+
+
+def drop_elsewhere(conn) -> int:
+    """Drop listings on a street none of our condos is on (355 West 39th Street, from a broker's blast
+    that didn't name the neighborhood). What the emails said stays as facts."""
+    def bare(street: str | None) -> str:  # "355 West 39th Street" -> "WEST39"; "59 John Lofts" -> "JOHNLOFTS"
+        return _STREET_TYPE.sub("", _street_name(street_key(street)))
+
+    ours = {bare(a) for (a,) in conn.execute(
+        "select unnest(array_append(coalesce(addresses, '{}'), address)) from buildings").fetchall() if a}
+    ours.discard("")
+
+    def on_our_streets(name: str) -> bool:
+        # The same street, or ours with words after it ("JOHN" + "LOFTS"); a number after it is another street.
+        return any(name == n or (name.startswith(n) and name[len(n)].isalpha()) for n in ours)
+
+    gone = 0
+    for row in conn.execute("select id, street_address from listings where match = 'none'").fetchall():
+        name = bare(row["street_address"])
+        if name and not on_our_streets(name):
+            conn.execute("delete from listings where id = %s", (row["id"],))
+            gone += 1
+    return gone
+
+
 def match_all(conn) -> int:
     """Match every listing to a building and unit. Cheap enough to redo each run, so a building the
     city refresh adds later picks up its listings without anything else happening."""
@@ -272,6 +344,11 @@ def match_all(conn) -> int:
     for row in conn.execute("select id, key, street_address, unit_label, building_id, bbl, match from listings").fetchall():
         k = street_key(row["street_address"])
         building = exact.get(k)
+        if building is None and _BUILDING_NAME.search(k):
+            # "59 John Lofts": a building's name in place of its street; the number and street name decide.
+            base = _BUILDING_NAME.sub("", k)
+            hits = {b for key, b in exact.items() if _STREET_TYPE.sub("", key) == base}
+            building = hits.pop() if len(hits) == 1 else None
         if building is None:
             m = re.match(r"^(\d+)(\D.*)$", k)
             if m:

@@ -256,7 +256,8 @@ READERS = {"compass": _compass, "cityrealty": _cityrealty, "citysnap": _citysnap
 # --- Shared rules ---------------------------------------------------------------------------
 
 _LOCALITY = re.compile(r",\s*(Manhattan|New York|NYC|NY|Brooklyn)\b.*$", re.I)
-_UNIT_MARK = re.compile(r"^(.*?\d.*?)(?:,\s*|\s+)(?:Unit|Apt\.?|Apartment|Suite|#)\s*([A-Za-z0-9][A-Za-z0-9/&\- ]{0,9})$", re.I)
+_UNIT_MARK = re.compile(r"^(.*?\d.*?)(?:,\s*|\s+)(?:Unit|Apt\.?|Apartment|Suite|#+)\s*#?([A-Za-z0-9][A-Za-z0-9/&\- ]{0,13})$", re.I)
+_PENTHOUSE_TAIL = re.compile(r"^(.*?\d.*?\S)\s+((?:PENTHOUSE|PH)(?:[- ]?[A-Za-z0-9]{1,4})?)$", re.I)
 _BARE_UNIT = re.compile(r"[A-Za-z]{0,3}-?\d{1,4}[A-Za-z]{0,3}|PH-?[A-Za-z0-9]{1,4}|[A-Za-z]{1,2}", re.I)
 
 
@@ -270,7 +271,16 @@ def split_address(text: str) -> tuple[str, str | None]:
     head, sep, tail = s.rpartition(",")
     if sep and _BARE_UNIT.fullmatch(tail.strip()):
         return head.strip(), tail.strip()
+    m = _PENTHOUSE_TAIL.match(s)  # "100 Barclay Street PENTHOUSE-NO"
+    if m:
+        return m.group(1).strip().rstrip(","), m.group(2).strip()
     return s, None
+
+
+def clean_unit(unit: str | None) -> str | None:
+    """ "#49E", "Unit 5A", "Apt. 3" -> "49E", "5A", "3"."""
+    u = re.sub(r"^(?:Unit|Apt\.?|Apartment|Suite|#)+\s*#?\s*", "", " ".join(str(unit or "").split()), flags=re.I)
+    return u or None
 
 
 def unit_key(unit: str | None) -> str:

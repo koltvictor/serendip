@@ -23,7 +23,7 @@ from email import policy
 
 from bs4 import BeautifulSoup
 
-from .read import Observation, Reading, split_address
+from .read import Observation, Reading, clean_unit, split_address
 
 log = logging.getLogger("serendip.listings")
 
@@ -231,12 +231,12 @@ def observations(listings: list[dict], source: str = "forward") -> tuple[list[Ob
         if not _ADDRESS.match(address):
             dropped["unusable"] += 1
             continue
-        unit = str(item["unit"]).strip() if item.get("unit") else None
-        street, parsed_unit = split_address(f"{address} #{unit}" if unit else address)
+        street, parsed_unit = split_address(address)
+        unit = clean_unit(item.get("unit")) or parsed_unit
         quote = _CONTACT.sub("[removed]", str(item.get("quote") or ""))[:200]
         beds = _number(item.get("beds"), 0, 12)
         out.append(Observation(
-            source=source, street=street, unit=parsed_unit or unit,
+            source=source, street=street, unit=unit,
             price=int(p) if (p := _number(item.get("price"), 100_000, 200_000_000)) else None,
             event=EVENTS.get(item.get("event"), "seen"), url=None, source_id=None, label=quote or None,
             home_type=None if item.get("home_type") in (None, "unknown") else item["home_type"],
